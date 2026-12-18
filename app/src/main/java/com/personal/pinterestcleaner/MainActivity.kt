@@ -3,6 +3,7 @@ package com.personal.pinterestcleaner
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.Dialog
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.res.ColorStateList
@@ -12,6 +13,7 @@ import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Message
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
@@ -49,6 +51,7 @@ class MainActivity : Activity() {
     private var scriptHandler: ScriptHandler? = null
     private var script: String = ""
     private var fileCallback: ValueCallback<Array<Uri>>? = null
+    private var popupDialog: Dialog? = null
     private val prefs by lazy { getSharedPreferences("cleanterest", MODE_PRIVATE) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -89,22 +92,8 @@ class MainActivity : Activity() {
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun configureWebView() {
-        web.settings.apply {
-            javaScriptEnabled = true
-            domStorageEnabled = true
-            loadWithOverviewMode = true
-            useWideViewPort = true
-            mediaPlaybackRequiresUserGesture = true
-            setSupportMultipleWindows(false)
-            // Sin "; wv" Pinterest sirve la web móvil completa en lugar de la versión reducida.
-            userAgentString = userAgentString
-                .replace("; wv", "")
-                .replace(Regex("Version/\\d+(\\.\\d+)* "), "")
-        }
-        CookieManager.getInstance().apply {
-            setAcceptCookie(true)
-            setAcceptThirdPartyCookies(web, true)
-        }
+        applyCommonSettings(web)
+        CookieManager.getInstance().setAcceptCookie(true)
         web.addJavascriptInterface(Bridge(), "CleanerBridge")
 
         web.webViewClient = object : WebViewClient() {
@@ -112,7 +101,7 @@ class MainActivity : Activity() {
                 val uri = request.url
                 return when (uri.scheme) {
                     "http", "https" -> {
-                        if (isPinterest(uri) || !request.isForMainFrame) false
+                        if (isAllowedInApp(uri) || !request.isForMainFrame) false
                         else { openExternal(uri); true }
                     }
                     // intent://, market://, pinterest://: son los "Abrir en la app"; se ignoran.
@@ -146,6 +135,42 @@ class MainActivity : Activity() {
                 progress.visibility = if (newProgress < 100) View.VISIBLE else View.GONE
             }
 
+            // Ventanas emergentes (inicio de sesión con Google o Facebook): se abren
+            // dentro de la app para que el resultado vuelva a Pinterest.
+            override fun onCreateWindow(
+                view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message
+            ): Boolean {
+                val popup = WebView(this@MainActivity)
+                applyCommonSettings(popup)
+                popup.webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest): Boolean {
+                        val u = r.url
+                        if (u.scheme != "http" && u.scheme != "https") return true
+                        if (isAllowedInApp(u) || !r.isForMainFrame) return false
+                        openExternal(u)
+                        return true
+                    }
+                }
+                popup.webChromeClient = object : WebChromeClient() {
+                    override fun onCloseWindow(window: WebView) = closePopup()
+                }
+                closePopup()
+                popupDialog = Dialog(this@MainActivity, android.R.style.Theme_Material_Light_NoActionBar).apply {
+                    setContentView(popup)
+                    setOnDismissListener {
+                        popup.stopLoading()
+                        popup.destroy()
+                        if (popupDialog === this) popupDialog = null
+                    }
+                    show()
+                }
+                (resultMsg.obj as WebView.WebViewTransport).webView = popup
+                resultMsg.sendToTarget()
+                return true
+            }
+
+            override fun onCloseWindow(window: WebView) = closePopup()
+
             // Para subir pines propios desde la galería.
             override fun onShowFileChooser(
                 view: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams
@@ -161,6 +186,30 @@ class MainActivity : Activity() {
                 }
             }
         }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun applyCommonSettings(view: WebView) {
+        view.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            loadWithOverviewMode = true
+            useWideViewPort = true
+            mediaPlaybackRequiresUserGesture = true
+            setSupportMultipleWindows(true)
+            javaScriptCanOpenWindowsAutomatically = true
+            // Sin "; wv" Pinterest sirve la web móvil completa en lugar de la versión reducida.
+            userAgentString = userAgentString
+                .replace("; wv", "")
+                .replace(Regex("Version/\\d+(\\.\\d+)* "), "")
+        }
+        CookieManager.getInstance().setAcceptThirdPartyCookies(view, true)
+    }
+
+    private fun closePopup() {
+        popupDialog?.dismiss()
+        popupDialog = null
+        CookieManager.getInstance().flush()
     }
 
     private fun installScript() {
@@ -237,6 +286,13 @@ class MainActivity : Activity() {
             host == "pinimg.com" || host.endsWith(".pinimg.com")
     }
 
+    /** Pinterest y las páginas de inicio de sesión de Google y Facebook se quedan en la app. */
+    private fun isAllowedInApp(uri: Uri): Boolean {
+        if (isPinterest(uri)) return true
+        val host = uri.host?.lowercase() ?: return false
+        return LOGIN_HOSTS.any { host == it || host.endsWith(".$it") }
+    }
+
     private fun openExternal(uri: Uri) {
         try {
             startActivity(Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE))
@@ -291,6 +347,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        closePopup()
         scriptHandler?.remove()
         web.destroy()
         super.onDestroy()
@@ -305,6 +362,17 @@ class MainActivity : Activity() {
         private const val KEY_KEYWORDS = "keywords"
         private const val ACCENT = 0xFFE60023.toInt()
         private val PINTEREST_HOST = Regex("(^|\\.)pinterest\\.[a-z]{2,3}(\\.[a-z]{2})?$")
+        private val LOGIN_HOSTS = listOf(
+            "accounts.google.com",
+            "accounts.youtube.com",
+            "google.com",
+            "gstatic.com",
+            "googleapis.com",
+            "googleusercontent.com",
+            "facebook.com",
+            "facebook.net",
+            "fbcdn.net",
+        )
         private val BLOCKED_HOSTS = listOf(
             "ct.pinterest.com",
             "doubleclick.net",
