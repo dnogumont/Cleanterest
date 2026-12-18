@@ -196,6 +196,9 @@ class MainActivity : Activity() {
             loadWithOverviewMode = true
             useWideViewPort = true
             mediaPlaybackRequiresUserGesture = true
+            // Prepara también la parte del feed que aún no se ve: desplazamiento más fluido.
+            offscreenPreRaster = true
+            cacheMode = android.webkit.WebSettings.LOAD_DEFAULT
             setSupportMultipleWindows(true)
             javaScriptCanOpenWindowsAutomatically = true
             // Sin "; wv" Pinterest sirve la web móvil completa en lugar de la versión reducida.

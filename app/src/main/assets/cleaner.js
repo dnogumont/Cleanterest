@@ -37,6 +37,7 @@
     if (o.is_promoted === true || o.isPromoted === true) return true;
     if (o.promoter && typeof o.promoter === 'object') return true;
     if (o.is_ad === true || o.isAd === true) return true;
+    if (o.sponsorship && typeof o.sponsorship === 'object') return true;
     if (typeof o.type === 'string' && /promoted/i.test(o.type)) return true;
     if (typeof o.__typename === 'string' && /promoted|sponsored/i.test(o.__typename)) return true;
     return false;
@@ -89,10 +90,15 @@
     return n;
   }
 
+  // Comprobación barata antes de parsear: la mayoría de respuestas no traen
+  // anuncios y se devuelven tal cual, sin coste extra.
+  var AD_HINT = /"(?:is_promoted|isPromoted|is_ad|isAd)"\s*:\s*true|"(?:promoter|sponsorship)"\s*:\s*\{|"(?:type|__typename)"\s*:\s*"[^"]*(?:romoted|ponsored)/;
+
   function filterJsonText(text) {
     if (typeof text !== 'string' || text.length < 2) return text;
     var c = text.charAt(0);
     if (c !== '{' && c !== '[') return text;
+    if (!keywords.length && !(hideAds && AD_HINT.test(text))) return text;
     var data;
     try { data = JSON.parse(text); } catch (e) { return text; }
     var n = clean(data, 0);
@@ -176,7 +182,9 @@
   /* ---------- 2. Red de seguridad en el DOM ---------- */
 
   var CARD_SEL = '[data-grid-item],[role="listitem"],[data-test-id="pin"],[data-test-id="pinWrapper"]';
-  var AD_SEL = '[data-test-id*="promoted" i],[data-test-id*="sponsor" i],a[href*="/ads/"],a[href*="ads.pinterest"]';
+  // Incluye las reglas de EasyList para Pinterest (pie del pin con enlace nofollow del anunciante).
+  var AD_SEL = '[data-test-id*="promoted" i],[data-test-id*="sponsor" i],[data-test-id="giftWrap"],[data-test-giftwrap],' +
+    '[data-test-id="pinrep-footer"] a[rel~="nofollow"],a[href*="/ads/"],a[href*="ads.pinterest"]';
   var AD_LABELS = ['promocionado', 'promocionada', 'promoted', 'patrocinado', 'patrocinada', 'sponsored',
     'anuncio', 'publicidad', 'ad', 'contenido patrocinado', 'pin promocionado', 'promoted pin'];
   var AD_PREFIX = /^(promocionado|promocionada|promoted|patrocinado|patrocinada|sponsored) (por|by)\b/;
@@ -187,14 +195,109 @@
     return AD_LABELS.indexOf(t) !== -1 || AD_PREFIX.test(t);
   }
 
+  /*
+   * Pinterest coloca cada pin con posición absoluta. Si solo ocultamos una
+   * tarjeta queda un hueco, así que guardamos dónde estaba ("agujero") y
+   * subimos los pines de debajo de esa columna con la propiedad CSS
+   * `translate`, que se suma a la posición de Pinterest sin pisarla.
+   */
+  var holes = new Map(); // contenedor -> [{el, x, y, h}]
+  var compactQueue = new Set();
+  var compactScheduled = false;
+
+  function num(v) { var n = parseFloat(v); return isNaN(n) ? 0 : n; }
+
+  function gridPos(el) {
+    var st = el.style;
+    if (!st) return null;
+    var t = st.transform || '', m, tx = 0, ty = 0, has = false;
+    if ((m = /translate(?:3d)?\(\s*(-?[\d.]+)px\s*,\s*(-?[\d.]+)px/.exec(t))) { tx = +m[1]; ty = +m[2]; has = true; }
+    else {
+      if ((m = /translateX\(\s*(-?[\d.]+)px/.exec(t))) { tx = +m[1]; has = true; }
+      if ((m = /translateY\(\s*(-?[\d.]+)px/.exec(t))) { ty = +m[1]; has = true; }
+    }
+    if (st.left || st.top) has = true;
+    if (!has) return null;
+    return { x: num(st.left) + tx, y: num(st.top) + ty };
+  }
+
+  // El elemento que Pinterest posiciona puede ser la tarjeta o uno de sus padres.
+  function positioned(card) {
+    var el = card;
+    for (var i = 0; i < 3 && el && el !== document.body; i++, el = el.parentElement) {
+      if (gridPos(el)) return el;
+    }
+    return null;
+  }
+
   function hideCard(el) {
     if (!el || !el.closest) return 0;
     var card = el.closest(CARD_SEL);
     if (!card || card.__cltHidden) return 0;
-    card.__cltHidden = true;
-    card.style.setProperty('display', 'none', 'important');
+    // Nunca ocultar algo enorme (p. ej. el pin abierto o la página entera).
+    if (card.offsetHeight > window.innerHeight * 1.5 || card.offsetWidth > window.innerWidth * 0.9) return 0;
+    var item = positioned(card) || card;
+    if (item.__cltHidden) return 0;
+    card.__cltHidden = item.__cltHidden = true;
+    var pos = gridPos(item);
+    if (pos && item.parentElement) {
+      var c = item.parentElement;
+      if (!holes.has(c)) holes.set(c, []);
+      holes.get(c).push({ el: item, x: pos.x, y: pos.y, h: item.offsetHeight });
+      scheduleCompact(c);
+    }
+    item.style.setProperty('display', 'none', 'important');
     return 1;
   }
+
+  function scheduleCompact(c) {
+    compactQueue.add(c);
+    if (!compactScheduled) {
+      compactScheduled = true;
+      (window.requestAnimationFrame || setTimeout)(runCompact);
+    }
+  }
+
+  function runCompact() {
+    compactScheduled = false;
+    var list = Array.from(compactQueue); compactQueue.clear();
+    list.forEach(compact);
+  }
+
+  function sameCol(a, b) { return Math.abs(a.x - b.x) < 2; }
+
+  function compact(c) {
+    var hs = holes.get(c);
+    if (!hs) return;
+    if (!c.isConnected) { holes.delete(c); return; }
+    // Si Pinterest ha recolocado un pin oculto, actualizamos su agujero.
+    hs.forEach(function (h) {
+      if (h.el.isConnected) { var p = gridPos(h.el); if (p) { h.x = p.x; h.y = p.y; } }
+    });
+    var items = [];
+    for (var i = 0; i < c.children.length; i++) {
+      var ch = c.children[i];
+      if (ch.__cltHidden) continue;
+      var p = gridPos(ch);
+      if (p) items.push({ el: ch, x: p.x, y: p.y });
+    }
+    // Tamaño de cada agujero = distancia hasta el siguiente pin de su columna (incluye el margen).
+    hs.forEach(function (h) {
+      var next = Infinity;
+      items.concat(hs).forEach(function (o) {
+        if (o !== h && sameCol(o, h) && o.y > h.y + 1 && o.y < next) next = o.y;
+      });
+      h.size = next !== Infinity ? next - h.y : h.h;
+    });
+    items.forEach(function (it) {
+      var shift = 0;
+      hs.forEach(function (h) { if (sameCol(h, it) && h.y < it.y) shift += h.size; });
+      var v = shift ? '0px ' + (-shift) + 'px' : '';
+      if (it.el.style.translate !== v) it.el.style.translate = v;
+    });
+  }
+
+  window.addEventListener('resize', function () { holes.forEach(function (_, c) { scheduleCompact(c); }); });
 
   function scan(root) {
     if (!root || !root.querySelectorAll) return;
@@ -237,7 +340,13 @@
 
   var observer = new MutationObserver(function (muts) {
     for (var i = 0; i < muts.length; i++) {
-      var added = muts[i].addedNodes;
+      var mu = muts[i];
+      if (holes.size) {
+        var host = mu.type === 'attributes' ? mu.target.parentElement : mu.target;
+        if (host && holes.has(host)) scheduleCompact(host);
+      }
+      if (mu.type !== 'childList') continue;
+      var added = mu.addedNodes;
       for (var j = 0; j < added.length; j++) {
         var nd = added[j];
         if (nd.nodeType !== 1) continue;
@@ -251,7 +360,9 @@
       (window.requestAnimationFrame || setTimeout)(flush);
     }
   });
-  observer.observe(document.documentElement || document, { childList: true, subtree: true });
+  observer.observe(document.documentElement || document, {
+    childList: true, subtree: true, attributes: true, attributeFilter: ['style']
+  });
 
   function fullScan() { scan(document.documentElement); report(); }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', fullScan);

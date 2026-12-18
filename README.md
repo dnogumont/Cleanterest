@@ -1,5 +1,7 @@
 # Cleanterest
 
+<img src="docs/icon.png" width="96" alt="Icono de Cleanterest">
+
 App Android de **uso personal** para usar Pinterest sin publicidad.
 
 Abre Pinterest web dentro de la app con tu cuenta e intercepta los datos del feed **antes de que se pinten**: los pines promocionados se eliminan del feed, sin cuadrados ni huecos. Todo lo demás funciona igual que en la web: guardar pines, tableros, buscar, comentar, subir pines…
@@ -42,3 +44,7 @@ Requisitos: JDK 17+ y Android SDK 35.
 ```
 
 La APK queda en `app/build/outputs/apk/debug/app-debug.apk`.
+
+## Créditos
+
+El icono usa la fuente [Pacifico](https://fonts.google.com/specimen/Pacifico), con licencia SIL Open Font License (ver `licenses/Pacifico-OFL.txt`).
