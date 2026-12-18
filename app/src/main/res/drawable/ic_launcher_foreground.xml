@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- mango -->
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M66.5,28.5 L70.5,32.5 L55,48 L51,44 Z" />
+    <!-- cepillo -->
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M48,43 L57,52 L54,58 C50,66 44,72 36,77 L31,77 L41,67 L29,75 L33,68 L42,61 L31,64 C36,57 41,51 46,47 Z" />
+</vector>
