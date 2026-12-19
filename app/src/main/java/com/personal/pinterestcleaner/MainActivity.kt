@@ -64,6 +64,13 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        // Android 13+: el gesto o botón Atrás llega aquí (también con "atrás predictivo").
+        if (Build.VERSION.SDK_INT >= 33) {
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT
+            ) { if (!handleBack()) finish() }
+        }
+
         root = FrameLayout(this)
         web = WebView(this)
         root.addView(web, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -673,7 +680,26 @@ class MainActivity : Activity() {
     @Deprecated("Deprecated in Java")
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
-        if (web.canGoBack()) web.goBack() else super.onBackPressed()
+        if (!handleBack()) super.onBackPressed()
+    }
+
+    /**
+     * Atrás como en la app oficial: vuelve al pin anterior, y así hasta el
+     * inicio. Solo sale de la app si ya se está en el inicio.
+     */
+    private fun handleBack(): Boolean {
+        closeMenuInPage()
+        if (web.canGoBack()) { web.goBack(); return true }
+        val path = Uri.parse(web.url ?: "").path ?: "/"
+        if (path != "/" && path != "" && !path.startsWith("/homefeed")) {
+            web.loadUrl(HOME)
+            return true
+        }
+        return false
+    }
+
+    private fun closeMenuInPage() {
+        web.evaluateJavascript("(function(){var m=document.getElementById('clt-menu');if(m)m.remove();})()", null)
     }
 
     override fun onDestroy() {

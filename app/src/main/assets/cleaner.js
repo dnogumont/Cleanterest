@@ -94,9 +94,113 @@
     scheduleReport();
   }
 
+  /* ---------- 1b. En qué tablero se ha guardado ---------- */
+
+  // Nombres de tablero vistos (id -> nombre) y pines guardados (pin -> tablero).
+  var boardNames = {};
+  var SAVED_KEY = 'clt_saved_in';
+  var savedIn = {};
+  try { savedIn = JSON.parse(localStorage.getItem(SAVED_KEY) || '{}') || {}; } catch (e) { savedIn = {}; }
+
+  function collectBoards(node, depth) {
+    if (depth > 12 || !node || typeof node !== 'object') return;
+    if (Array.isArray(node)) { for (var i = 0; i < node.length; i++) collectBoards(node[i], depth + 1); return; }
+    if ((node.type === 'board' || node.__typename === 'Board') && node.id && typeof node.name === 'string') boardNames[String(node.id)] = node.name;
+    for (var k in node) if (node[k] && typeof node[k] === 'object') collectBoards(node[k], depth + 1);
+  }
+  function isSaveUrl(url) {
+    return /RepinResource\/create|PinResource\/create|BoardPinResource|SavePin|repin/i.test(url || '');
+  }
+  function bodyText(b) {
+    if (!b) return '';
+    if (typeof b === 'string') return b;
+    try { if (b instanceof URLSearchParams) return b.toString(); } catch (e) { }
+    try { if (b instanceof FormData) { var o = []; b.forEach(function (v, k) { o.push(k + '=' + encodeURIComponent(v)); }); return o.join('&'); } } catch (e) { }
+    return '';
+  }
+  function onApiResponse(url, reqBody, text) {
+    if (typeof text !== 'string' || text.charAt(0) !== '{' && text.charAt(0) !== '[') return;
+    var isBoards = /Board/i.test(url) && !isSaveUrl(url);
+    var isSave = isSaveUrl(url);
+    if (!isBoards && !isSave) return;
+    var data; try { data = JSON.parse(text); } catch (e) { return; }
+    collectBoards(data, 0);
+    if (!isSave) return;
+    var body = ''; try { body = decodeURIComponent(bodyText(reqBody).replace(/\+/g, ' ')); } catch (e) { body = bodyText(reqBody); }
+    var bm = /"board_id"\s*:\s*"?(\d+)/.exec(body), pm = /"pin_id"\s*:\s*"?(\d+)/.exec(body);
+    var name = '';
+    (function find(n, d) {
+      if (name || d > 8 || !n || typeof n !== 'object') return;
+      if (n.board && typeof n.board === 'object' && typeof n.board.name === 'string') { name = n.board.name; return; }
+      for (var k in n) if (n[k] && typeof n[k] === 'object') find(n[k], d + 1);
+    })(data, 0);
+    if (!name && bm) name = boardNames[bm[1]] || '';
+    if (!name) return;
+    var pinId = pm ? pm[1] : ((/\/pin\/(\d+)/.exec(location.pathname) || [])[1] || '');
+    if (pinId) {
+      savedIn[pinId] = name;
+      var keys = Object.keys(savedIn);
+      if (keys.length > 300) delete savedIn[keys[0]];
+      try { localStorage.setItem(SAVED_KEY, JSON.stringify(savedIn)); } catch (e) { }
+    }
+    showToast('Guardado en ' + name);
+    setTimeout(labelSaved, 300);
+  }
+
+  function showToast(msg) {
+    if (!document.body) return;
+    var old = document.getElementById('clt-toast');
+    if (old) old.remove();
+    var t = document.createElement('div');
+    t.id = 'clt-toast';
+    t.textContent = msg;
+    t.style.cssText = 'position:fixed;left:50%;bottom:96px;transform:translateX(-50%);z-index:2147483647;' +
+      'max-width:80vw;padding:12px 20px;border-radius:24px;background:#111;color:#fff;font:600 15px/1.3 sans-serif;' +
+      'white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-shadow:0 2px 12px rgba(0,0,0,.4);pointer-events:none;' +
+      'transition:opacity .3s;opacity:1';
+    document.body.appendChild(t);
+    setTimeout(function () { t.style.opacity = '0'; setTimeout(function () { t.remove(); }, 400); }, 2500);
+  }
+
+  // En el pin abierto, el botón "Guardado" pasa a decir "Guardado en <tablero>".
+  function labelSaved() {
+    var m = /\/pin\/(\d+)/.exec(location.pathname);
+    var name = m && savedIn[m[1]];
+    if (!name) return;
+    var list = document.querySelectorAll('button,[role="button"]');
+    for (var i = 0; i < list.length; i++) {
+      var b = list[i];
+      if (b.closest(CARD_SEL)) continue;
+      var t = (b.textContent || '').trim().toLowerCase();
+      if (t !== 'guardado' && t !== 'saved') continue;
+      if (b.getAttribute('data-clt-board') !== name) b.setAttribute('data-clt-board', name);
+    }
+  }
+
   /* ---------- 1. Filtrado de datos ---------- */
 
+  // Anuncios ya vistos en pantalla (por id de pin): se quitan de los datos
+  // la próxima vez que lleguen, antes de pintarse, sin dejar hueco.
+  var LEARN_KEY = 'clt_ad_ids';
+  var adIds = [];
+  try { adIds = JSON.parse(localStorage.getItem(LEARN_KEY) || '[]') || []; } catch (e) { adIds = []; }
+  var adIdSet = new Set(adIds);
+  var AD_ID_RE = null;
+  function rebuildAdIdRe() {
+    AD_ID_RE = adIds.length ? new RegExp('"(?:id|pin_id|entityId)"\\s*:\\s*"(?:' + adIds.join('|') + ')"') : null;
+  }
+  rebuildAdIdRe();
+  function learnAdId(id) {
+    id = String(id || '');
+    if (!/^\d{6,25}$/.test(id) || adIdSet.has(id)) return;
+    adIdSet.add(id); adIds.push(id);
+    if (adIds.length > 150) adIdSet.delete(adIds.shift());
+    try { localStorage.setItem(LEARN_KEY, JSON.stringify(adIds)); } catch (e) { }
+    rebuildAdIdRe();
+  }
+
   function isAdObject(o) {
+    if (adIdSet.size && typeof o.id === 'string' && adIdSet.has(o.id) && (o.images || o.image_signature || o.grid_title !== undefined || o.type === 'pin' || o.__typename === 'Pin')) return true;
     if (o.is_promoted === true || o.isPromoted === true) return true;
     if (o.promoter && typeof o.promoter === 'object') return true;
     if (o.is_ad === true || o.isAd === true) return true;
@@ -245,7 +349,7 @@
     if (diag) diagRecord(url || '', text);
     var c = text.charAt(0);
     if (c !== '{' && c !== '[') return text;
-    if (!keywords.length && !(hideAds && AD_HINT.test(text))) return text;
+    if (!keywords.length && !(hideAds && (AD_HINT.test(text) || (AD_ID_RE && AD_ID_RE.test(text))))) return text;
     var data;
     try { data = JSON.parse(text); } catch (e) { return text; }
     var n = clean(data, 0);
@@ -267,6 +371,7 @@
       var url = typeof input === 'string' ? input
         : (typeof URL !== 'undefined' && input instanceof URL) ? input.href
         : (input && input.url) || '';
+      var reqBody = arguments[1] && arguments[1].body;
       var p = origFetch.apply(this, arguments);
       if (!isPinterestApi(url)) return p;
       return p.then(function (res) {
@@ -274,6 +379,7 @@
           var ct = (res.headers.get('content-type') || '').toLowerCase();
           if (ct.indexOf('json') === -1) return res;
           return res.clone().text().then(function (t) {
+            try { onApiResponse(url, reqBody, t); } catch (e) { }
             var f = filterJsonText(t, url);
             if (f === t) return res;
             var h = new Headers(res.headers);
@@ -295,6 +401,19 @@
     XP.open = function (method, url) {
       this.__cltUrl = String(url || '');
       return origOpen.apply(this, arguments);
+    };
+    var origSend = XP.send;
+    XP.send = function (body) {
+      var xhr = this, u = this.__cltUrl;
+      if (isPinterestApi(u) && (isSaveUrl(u) || /Board/i.test(u))) {
+        xhr.addEventListener('load', function () {
+          try {
+            if (!xhr.responseType || xhr.responseType === 'text') onApiResponse(u, body, xhr.responseText);
+            else if (xhr.responseType === 'json' && xhr.response) onApiResponse(u, body, JSON.stringify(xhr.response));
+          } catch (e) { }
+        });
+      }
+      return origSend.apply(this, arguments);
     };
     ['responseText', 'response'].forEach(function (prop) {
       var d = Object.getOwnPropertyDescriptor(XP, prop);
@@ -354,16 +473,24 @@
   var hiddenBy = new Map(); // contenedor -> [tarjetas ocultas]
   var disabledIn = new WeakSet();
 
-  function hideCard(el) {
+  function cardPinId(card) {
+    var e = card.querySelector('[data-test-pin-id]');
+    if (e) return e.getAttribute('data-test-pin-id');
+    var a = card.querySelector('a[href*="/pin/"]');
+    var m = a && /\/pin\/(\d+)/.exec(a.getAttribute('href') || '');
+    return m ? m[1] : '';
+  }
+
+  function hideCard(el, learn) {
     if (!el || !el.closest) return 0;
     var card = el.closest(CARD_SEL);
     if (!card || card.__cltHidden) return 0;
     var c = card.parentElement;
     if (!c || disabledIn.has(c)) return 0;
     if (card.offsetHeight > window.innerHeight * 1.5 || card.offsetWidth > window.innerWidth * 0.9) return 0;
-    var list = hiddenBy.get(c) || [];
+    var list = (hiddenBy.get(c) || []).filter(function (h) { return h.isConnected; });
     var total = c.querySelectorAll(':scope > ' + CARD_SEL).length || c.children.length;
-    if (list.length + 1 > 3 && (list.length + 1) > total * 0.2) {
+    if (list.length + 1 > 4 && (list.length + 1) > total * 0.4) {
       list.forEach(function (h) { h.style.removeProperty('display'); h.__cltHidden = false; });
       domHidden -= list.length;
       hiddenBy.delete(c);
@@ -373,6 +500,7 @@
     }
     card.__cltHidden = true;
     card.style.setProperty('display', 'none', 'important');
+    if (learn) learnAdId(cardPinId(card));
     list.push(card);
     hiddenBy.set(c, list);
     return 1;
@@ -388,12 +516,12 @@
       for (i = 0; i < list.length; i++) n += hideCard(list[i]);
       list = root.querySelectorAll('[aria-label]');
       for (i = 0; i < list.length; i++) {
-        if (isAdLabel(list[i].getAttribute('aria-label') || '')) n += hideCard(list[i]);
+        if (isAdLabel(list[i].getAttribute('aria-label') || '')) n += hideCard(list[i], true);
       }
       var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
       var node;
       while ((node = walker.nextNode())) {
-        if (node.nodeValue.length <= 60 && isAdLabel(node.nodeValue)) n += hideCard(node.parentElement);
+        if (node.nodeValue.length <= 60 && isAdLabel(node.nodeValue)) n += hideCard(node.parentElement, true);
       }
     }
     if (keywords.length) {
@@ -443,6 +571,8 @@
     for (var i = 0; i < roots.length; i++) collectCards(roots[i], cards);
     cards.forEach(scanCard);
     hideSearchCarousel();
+    adjustGrids();
+    labelSaved();
     tryAutoSave();
     checkReady();
     scheduleTheme();
@@ -456,6 +586,11 @@
         if (nd.nodeType !== 1) continue;
         // Los JSON incrustados se limpian al momento, antes de que la web los lea.
         if (nd.tagName === 'SCRIPT') { cleanDataScript(nd); continue; }
+        if (hideAds && nd.matches && nd.matches(CARD_SEL)) scanCard(nd);
+        else if (hideAds && nd.querySelector) {
+          var inner = nd.querySelectorAll(CARD_SEL);
+          for (var q = 0; q < inner.length && q < 40; q++) scanCard(inner[q]);
+        }
         pending.push(nd);
       }
     }
@@ -465,6 +600,92 @@
     }
   });
   observer.observe(document.documentElement || document, { childList: true, subtree: true });
+
+  /* ---------- 2c. Columnas más juntas, como en la app ---------- */
+
+  /*
+   * Pinterest web deja 8 px a los lados y entre columnas. El contenedor se
+   * ensancha desde el principio (así Pinterest calcula pines más anchos) y
+   * luego las columnas se centran con 4 px entre ellas. Solo se mueven en
+   * horizontal: la posición vertical, la que usa Pinterest para decidir qué
+   * pinta, no se toca.
+   */
+  var GRID_GAP = 4;
+  function addGridStyle() {
+    var st = document.createElement('style');
+    st.textContent = '@media (max-width:599px){' +
+      ':has(> .masonryContainer){overflow-x:clip !important}' +
+      '.masonryContainer{margin-left:-4px !important;width:calc(100% + 12px) !important;max-width:none !important}}';
+    (document.head || document.documentElement).appendChild(st);
+  }
+  if (document.documentElement) addGridStyle();
+  else {
+    var waitGrid = new MutationObserver(function () {
+      if (document.documentElement) { waitGrid.disconnect(); addGridStyle(); }
+    });
+    waitGrid.observe(document, { childList: true });
+  }
+
+  var gridWatch = new WeakSet();
+  function txOf(el) {
+    var m = /translateX\(([-\d.]+)px\)/.exec(el.style.transform || '');
+    return m ? parseFloat(m[1]) : null;
+  }
+  function adjustGrid(grid) {
+    var items = grid.children, cols = [], w = 0, i, x;
+    for (i = 0; i < items.length; i++) {
+      x = txOf(items[i]);
+      if (x === null) continue;
+      var iw = parseFloat(items[i].style.width) || 0;
+      if (cols.indexOf(x) === -1) cols.push(x);
+      if (!w || iw < w) w = iw;
+    }
+    if (!w || !cols.length || cols.length > 2) return;
+    if (cols.length === 1) {
+      // Una sola columna (tarjetas anchas): centradas.
+      var l1 = grid.getBoundingClientRect().left;
+      for (i = 0; i < items.length; i++) {
+        x = txOf(items[i]);
+        if (x === null) continue;
+        var v1 = ((window.innerWidth - (parseFloat(items[i].style.width) || w)) / 2 - (l1 + x)).toFixed(1) + 'px 0px';
+        if (items[i].style.translate !== v1) items[i].style.translate = v1;
+      }
+      return;
+    }
+    cols.sort(function (a, b) { return a - b; });
+    var gap = Math.max(0, Math.min(cols[1] - cols[0] - w, GRID_GAP));
+    var left = grid.getBoundingClientRect().left;
+    var span = 2 * w + gap;
+    var target = (window.innerWidth - span) / 2;
+    var off0 = target - (left + cols[0]);
+    var off1 = target + w + gap - (left + cols[1]);
+    for (i = 0; i < items.length; i++) {
+      x = txOf(items[i]);
+      if (x === null) continue;
+      var it = items[i], iwid = parseFloat(it.style.width) || w;
+      var off = iwid > w * 1.5 ? (window.innerWidth - iwid) / 2 - (left + x) : (x === cols[0] ? off0 : off1);
+      var val = off.toFixed(1) + 'px 0px';
+      if (it.style.translate !== val) it.style.translate = val;
+    }
+  }
+  function adjustGrids() {
+    if (window.innerWidth >= 600) return;
+    var grids = new Set();
+    var its = document.querySelectorAll('.masonryContainer [style*="translateX("][style*="translateY("]');
+    for (var j = 0; j < its.length; j++) if (its[j].parentElement) grids.add(its[j].parentElement);
+    grids.forEach(function (grid) {
+      adjustGrid(grid);
+      if (!gridWatch.has(grid)) {
+        gridWatch.add(grid);
+        // Pinterest recoloca pines (al cargar más, al girar...): se reajusta.
+        (function (g) {
+          new MutationObserver(function () { adjustGrid(g); })
+            .observe(g, { childList: true, subtree: true, attributes: true, attributeFilter: ['style'] });
+        })(grid);
+      }
+    });
+  }
+  window.addEventListener('resize', function () { setTimeout(adjustGrids, 100); });
 
   /* ---------- 2b. Carrusel de la pantalla de búsqueda ---------- */
 
@@ -519,6 +740,9 @@
     var st = document.createElement('style');
     st.textContent = CARD_SEL + ' img,' + CARD_SEL + ' a{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}' +
       '#clt-menu{position:fixed;inset:0;z-index:2147483647;pointer-events:none}' +
+      '[data-clt-board]>*{display:none !important}' +
+      '[data-clt-board]::after{content:"Guardado en " attr(data-clt-board);display:inline-block;max-width:52vw;overflow:hidden;' +
+      'text-overflow:ellipsis;white-space:nowrap;vertical-align:middle;font-weight:600;padding:0 4px}' +
       '#clt-menu button{position:fixed;pointer-events:auto;width:56px;height:56px;margin:-28px 0 0 -28px;border-radius:50%;border:0;' +
       'background:#fff;color:#111;box-shadow:0 4px 14px rgba(0,0,0,.35);display:flex;align-items:center;justify-content:center;' +
       'animation:clt-pop .14s ease-out}' +
@@ -714,6 +938,7 @@
     var cards = document.querySelectorAll(CARD_SEL);
     for (var j = 0; j < cards.length; j++) scanCard(cards[j]);
     hideSearchCarousel();
+    adjustGrids();
     report();
     reportTheme();
     checkReady();
