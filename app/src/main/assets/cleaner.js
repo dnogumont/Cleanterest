@@ -108,6 +108,9 @@
     if ((node.type === 'board' || node.__typename === 'Board') && node.id && typeof node.name === 'string') boardNames[String(node.id)] = node.name;
     for (var k in node) if (node[k] && typeof node[k] === 'object') collectBoards(node[k], depth + 1);
   }
+  // Solo las respuestas con listas de tableros (no los feeds de ideas de un tablero, que son enormes).
+  var BOARD_LIST_RE = /\/resource\/(BoardPicker\w*|Boards\w*|BoardResource)\//;
+  function isBoardListUrl(url) { return BOARD_LIST_RE.test(url || ''); }
   function isSaveUrl(url) {
     return /RepinResource\/create|PinResource\/create|BoardPinResource|SavePin|repin/i.test(url || '');
   }
@@ -120,7 +123,7 @@
   }
   function onApiResponse(url, reqBody, text) {
     if (typeof text !== 'string' || text.charAt(0) !== '{' && text.charAt(0) !== '[') return;
-    var isBoards = /Board/i.test(url) && !isSaveUrl(url);
+    var isBoards = isBoardListUrl(url) && !isSaveUrl(url);
     var isSave = isSaveUrl(url);
     if (!isBoards && !isSave) return;
     var data; try { data = JSON.parse(text); } catch (e) { return; }
@@ -423,7 +426,7 @@
           diagCall('fetch', url, res.status, ct);
           if (ct.indexOf('json') === -1) return res;
           return res.clone().text().then(function (t) {
-            try { onApiResponse(url, reqBody, t); } catch (e) { }
+            if (isSaveUrl(url) || isBoardListUrl(url)) { try { onApiResponse(url, reqBody, t); } catch (e) { } }
             var f = filterJsonText(t, url);
             if (f === t) return res;
             var h = new Headers(res.headers);
@@ -452,7 +455,7 @@
       if (diag && isPinterestApi(u)) {
         xhr.addEventListener('loadend', function () { try { diagCall('xhr', u, xhr.status, xhr.getResponseHeader('content-type')); } catch (e) { } });
       }
-      if (isPinterestApi(u) && (isSaveUrl(u) || /Board/i.test(u))) {
+      if (isPinterestApi(u) && (isSaveUrl(u) || isBoardListUrl(u))) {
         xhr.addEventListener('load', function () {
           try {
             if (!xhr.responseType || xhr.responseType === 'text') onApiResponse(u, body, xhr.responseText);
@@ -611,12 +614,15 @@
 
   var pending = [];
   var scheduled = false;
+  var syncScanned = new Set();
   function flush() {
     scheduled = false;
     var roots = pending; pending = [];
     var cards = new Set();
     for (var i = 0; i < roots.length; i++) collectCards(roots[i], cards);
-    cards.forEach(scanCard);
+    // Las tarjetas ya revisadas al añadirse (y sin cambios desde entonces) no se repiten.
+    cards.forEach(function (c) { if (!syncScanned.has(c)) scanCard(c); });
+    syncScanned = new Set();
     hideSearchCarousel();
     labelSaved();
     tryAutoSave();
@@ -632,10 +638,12 @@
         if (nd.nodeType !== 1) continue;
         // Los JSON incrustados se limpian al momento, antes de que la web los lea.
         if (nd.tagName === 'SCRIPT') { cleanDataScript(nd); continue; }
-        if (hideAds && nd.matches && nd.matches(CARD_SEL)) scanCard(nd);
+        if (hideAds && nd.matches && nd.matches(CARD_SEL)) { scanCard(nd); syncScanned.add(nd); }
         else if (hideAds && nd.querySelector) {
           var inner = nd.querySelectorAll(CARD_SEL);
-          for (var q = 0; q < inner.length && q < 40; q++) scanCard(inner[q]);
+          for (var q = 0; q < inner.length && q < 40; q++) { scanCard(inner[q]); syncScanned.add(inner[q]); }
+          // Si cambia el contenido de una tarjeta ya revisada, se vuelve a revisar.
+          if (!inner.length && syncScanned.size && nd.closest) { var oc = nd.closest(CARD_SEL); if (oc) syncScanned.delete(oc); }
         }
         pending.push(nd);
       }
@@ -969,7 +977,13 @@
     return boardsLoading;
   }
   // Precarga discreta al poco de abrir la app.
-  setTimeout(function () { if (csrf()) loadBoards().catch(function () { }); }, 4000);
+  // Si la lista guardada es reciente, no se vuelve a pedir (menos red al abrir la lista).
+  var BOARDS_FRESH_MS = 10 * 60 * 1000;
+  function refreshBoards() {
+    if (boardCache && Date.now() - boardCache.t < BOARDS_FRESH_MS) return Promise.resolve(boardCache);
+    return loadBoards();
+  }
+  setTimeout(function () { if (csrf()) refreshBoards().catch(function () { }); }, 1500);
 
   function cardPin(card) {
     var a = pinLink(card);
@@ -1006,9 +1020,21 @@
 
   /* ---------- 3c. Lista de tableros (como la de la app) ---------- */
 
+  // La app sabe si hay un menú o lista abiertos: así Atrás los cierra primero.
+  function syncOverlay() {
+    var open = !!(document.querySelector('#clt-picker:not(.clt-out),#clt-menu:not(.clt-out)'));
+    try { window.CleanerBridge && window.CleanerBridge.overlay && window.CleanerBridge.overlay(open); } catch (e) { }
+  }
+  window.__cltCloseOverlay = function () {
+    if (document.querySelector('#clt-picker:not(.clt-out)')) { closePicker(); return true; }
+    if (document.querySelector('#clt-menu:not(.clt-out)')) { closeMenu(); return true; }
+    return false;
+  };
   function closePicker() {
-    var p = document.getElementById('clt-picker');
-    if (p) { p.classList.add('clt-out'); setTimeout(function () { p.remove(); }, 180); }
+    document.querySelectorAll('#clt-picker:not(.clt-out)').forEach(function (p) {
+      p.classList.add('clt-out'); setTimeout(function () { p.remove(); }, 180);
+    });
+    syncOverlay();
   }
   function openPicker(pinId, card, btn) {
     closePicker();
@@ -1020,6 +1046,7 @@
       '<div class="clt-pk-list"></div>' +
       '<button class="clt-pk-create"><span class="clt-pk-plus">' + ICON_PLUS + '</span>Crear tablero</button></div>';
     document.body.appendChild(wrap);
+    syncOverlay();
     var list = wrap.querySelector('.clt-pk-list'), input = wrap.querySelector('input');
     function row(b) {
       var r = document.createElement('button');
@@ -1052,7 +1079,12 @@
       boardCache.all.forEach(function (b) { list.appendChild(row(b)); });
     }
     render();
-    loadBoards().then(function () { if (wrap.isConnected && !input.value) render(); })
+    var hadCache = !!boardCache;
+    refreshBoards().then(function () {
+      // Si ya se veía la lista guardada, se actualiza sin mover la posición.
+      if (!wrap.isConnected || input.value) return;
+      var top = list.scrollTop; render(); if (hadCache) list.scrollTop = top;
+    })
       .catch(function () { if (!boardCache && wrap.isConnected) { closePicker(); nativeSave(card, btn); } });
     input.addEventListener('input', render);
     wrap.querySelector('.clt-pk-bg').addEventListener('click', closePicker);
@@ -1064,7 +1096,10 @@
   // Cualquier botón "Guardar" de Pinterest abre la lista rápida (si ya están
   // los tableros cargados; si no, actúa el de Pinterest como siempre).
   document.addEventListener('click', function (e) {
-    if (bypassSave || !boardCache || !boardCache.all || !boardCache.all.length) return;
+    if (bypassSave) return;
+    // Sin lista guardada solo se abre la rápida si hay sesión y no ha fallado antes.
+    var ready = boardCache && boardCache.all && boardCache.all.length;
+    if (!ready && (!csrf() || boardsError)) return;
     var btn = e.target && e.target.closest && e.target.closest('button,[role="button"]');
     if (!btn || btn.closest('#clt-picker,#clt-menu,[role="dialog"],[aria-modal="true"],form')) return;
     if (btn.getAttribute('type') === 'submit') return;
@@ -1092,14 +1127,16 @@
 
   var menuState = null; // { m, buttons, hot }
   function closeMenu() {
-    var m = document.getElementById('clt-menu');
-    if (m) { m.classList.add('clt-out'); setTimeout(function () { m.remove(); }, 150); }
+    document.querySelectorAll('#clt-menu:not(.clt-out)').forEach(function (m) {
+      m.classList.add('clt-out'); setTimeout(function () { m.remove(); }, 150);
+    });
     menuState = null;
+    setMenuTouch(false);
+    syncOverlay();
   }
 
   function showMenu(x, y, card) {
-    var old = document.getElementById('clt-menu');
-    if (old) old.remove();
+    document.querySelectorAll('#clt-menu').forEach(function (o) { o.remove(); });
     var url = pinUrl(card), image = pinImage(card), pinId = cardPin(card);
     var m = document.createElement('div');
     m.id = 'clt-menu';
@@ -1160,6 +1197,8 @@
     dim.addEventListener('click', closeMenu);
     document.body.appendChild(m);
     menuState = { m: m, buttons: buttons, hot: null, startX: x, startY: y, moved: false };
+    setMenuTouch(true);
+    syncOverlay();
   }
 
   function hotButton(x, y) {
@@ -1172,7 +1211,17 @@
     return best;
   }
   // Arrastrar el dedo hasta un botón y soltar, sin levantarlo, como en la app.
-  document.addEventListener('touchmove', function (e) {
+  // Solo escuchan mientras el menú está abierto: el resto del tiempo el
+  // desplazamiento del feed va sin ningún freno.
+  var touchOn = false;
+  function setMenuTouch(on) {
+    if (on === touchOn) return;
+    touchOn = on;
+    var f = on ? document.addEventListener : document.removeEventListener;
+    f.call(document, 'touchmove', onMenuMove, { capture: true, passive: false });
+    f.call(document, 'touchend', onMenuEnd, { capture: true, passive: false });
+  }
+  function onMenuMove(e) {
     if (!menuState || !e.touches[0]) return;
     var t = e.touches[0];
     if (Math.abs(t.clientX - menuState.startX) + Math.abs(t.clientY - menuState.startY) > 12) menuState.moved = true;
@@ -1183,14 +1232,14 @@
       menuState.hot = h;
     }
     e.preventDefault();
-  }, { capture: true, passive: false });
-  document.addEventListener('touchend', function (e) {
+  }
+  function onMenuEnd(e) {
     if (!menuState || !menuState.moved) return;
     var h = menuState.hot;
     e.preventDefault();
     closeMenu();
     if (h) h.run();
-  }, { capture: true, passive: false });
+  }
 
   // En fase final (window, burbuja): si Pinterest ya ha atendido la pulsación
   // larga, no se hace nada; si no, se abre el menú.

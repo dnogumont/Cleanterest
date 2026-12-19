@@ -59,6 +59,9 @@ class MainActivity : Activity() {
     private var forceDark = false
     @Volatile private var removedFromData = 0
     @Volatile private var hiddenOnPage = 0
+    // Hay un menú o la lista de tableros abiertos en la página (Atrás los cierra primero).
+    @Volatile private var overlayOpen = false
+    private var webDead = false
     private val prefs by lazy { getSharedPreferences("cleanterest", MODE_PRIVATE) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -245,6 +248,7 @@ class MainActivity : Activity() {
             }
 
             override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+                overlayOpen = false
                 if (scriptHandler == null) view.evaluateJavascript(script, null)
             }
 
@@ -261,6 +265,7 @@ class MainActivity : Activity() {
             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
                 if (view !== web) return false
                 root.removeView(web)
+                webDead = true
                 web.destroy()
                 recreate()
                 return true
@@ -578,6 +583,11 @@ class MainActivity : Activity() {
         }
 
         @JavascriptInterface
+        fun overlay(open: Boolean) {
+            overlayOpen = open
+        }
+
+        @JavascriptInterface
         fun haptic() {
             runOnUiThread { web.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS) }
         }
@@ -663,10 +673,11 @@ class MainActivity : Activity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        web.saveState(outState)
+        if (!webDead) web.saveState(outState)
     }
 
     override fun onPause() {
+        if (webDead) { super.onPause(); return }
         web.onPause()
         CookieManager.getInstance().flush()
         super.onPause()
@@ -688,7 +699,11 @@ class MainActivity : Activity() {
      * inicio. Solo sale de la app si ya se está en el inicio.
      */
     private fun handleBack(): Boolean {
-        closeMenuInPage()
+        if (overlayOpen) {
+            overlayOpen = false
+            web.evaluateJavascript("window.__cltCloseOverlay&&window.__cltCloseOverlay()", null)
+            return true
+        }
         if (web.canGoBack()) { web.goBack(); return true }
         val path = Uri.parse(web.url ?: "").path ?: "/"
         if (path != "/" && path != "" && !path.startsWith("/homefeed")) {
@@ -696,10 +711,6 @@ class MainActivity : Activity() {
             return true
         }
         return false
-    }
-
-    private fun closeMenuInPage() {
-        web.evaluateJavascript("(function(){var m=document.getElementById('clt-menu');if(m)m.remove();})()", null)
     }
 
     override fun onDestroy() {

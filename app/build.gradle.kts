@@ -11,8 +11,8 @@ android {
         applicationId = "com.personal.pinterestcleaner"
         minSdk = 26
         targetSdk = 35
-        versionCode = 14
-        versionName = "2.12"
+        versionCode = 15
+        versionName = "2.13"
     }
 
     compileOptions {
