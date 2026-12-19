@@ -207,6 +207,9 @@ class MainActivity : Activity() {
         applyCommonSettings(web)
         CookieManager.getInstance().setAcceptCookie(true)
         web.addJavascriptInterface(Bridge(), "CleanerBridge")
+        // La pulsación larga es para Pinterest (menú del pin), no para el menú
+        // nativo del navegador (seleccionar texto, guardar imagen...).
+        web.setOnLongClickListener { true }
 
         web.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
@@ -336,6 +339,7 @@ class MainActivity : Activity() {
         val config = JSONObject()
             .put("hideAds", prefs.getBoolean(KEY_HIDE_ADS, true))
             .put("keywords", JSONArray(keywords()))
+            .put("diag", prefs.getBoolean(KEY_DIAG, false))
         script = assets.open("cleaner.js").bufferedReader().use { it.readText() }
             .replace("__CONFIG__", config.toString())
         scriptHandler?.remove()
@@ -378,10 +382,22 @@ class MainActivity : Activity() {
             setPadding(0, dp(12), 0, 0)
             alpha = 0.7f
         }
+        val diag = CheckBox(this).apply {
+            text = "Modo diagnóstico (para mejorar el filtro)"
+            isChecked = prefs.getBoolean(KEY_DIAG, false)
+            setPadding(0, dp(4), 0, 0)
+        }
         layout.addView(hideAds)
         layout.addView(label)
         layout.addView(words)
         layout.addView(stats)
+        layout.addView(diag)
+        if (prefs.getBoolean(KEY_DIAG, false)) {
+            layout.addView(android.widget.Button(this).apply {
+                text = "Copiar diagnóstico de esta pantalla"
+                setOnClickListener { copyDiagnostics() }
+            })
+        }
 
         AlertDialog.Builder(this)
             .setTitle("Cleanterest")
@@ -390,6 +406,7 @@ class MainActivity : Activity() {
                 prefs.edit()
                     .putBoolean(KEY_HIDE_ADS, hideAds.isChecked)
                     .putString(KEY_KEYWORDS, words.text.toString())
+                    .putBoolean(KEY_DIAG, diag.isChecked)
                     .apply()
                 installScript()
                 reloadBehindSplash()
@@ -399,11 +416,45 @@ class MainActivity : Activity() {
             .show()
     }
 
+    /**
+     * Copia al portapapeles un informe con los nombres de los campos de
+     * publicidad que manda Pinterest y la estructura de lo que hay en pantalla.
+     * No incluye contraseñas, cookies ni el contenido de los pines.
+     */
+    private fun copyDiagnostics() {
+        web.evaluateJavascript("window.__cleanterest_diag ? window.__cleanterest_diag() : ''") { value ->
+            val text = try {
+                org.json.JSONTokener(value).nextValue() as? String ?: ""
+            } catch (_: Exception) { "" }
+            if (text.isEmpty()) {
+                android.widget.Toast.makeText(this, "Activa el modo diagnóstico, guarda y navega un poco", android.widget.Toast.LENGTH_LONG).show()
+                return@evaluateJavascript
+            }
+            val cm = getSystemService(android.content.ClipboardManager::class.java)
+            cm.setPrimaryClip(android.content.ClipData.newPlainText("Cleanterest diagnóstico", text))
+            android.widget.Toast.makeText(this, "Diagnóstico copiado: pégalo en el chat", android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
+
     private inner class Bridge {
         @JavascriptInterface
         fun report(fromData: Int, onPage: Int) {
             removedFromData = fromData
             hiddenOnPage = onPage
+        }
+
+        @JavascriptInterface
+        fun haptic() {
+            runOnUiThread { web.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS) }
+        }
+
+        @JavascriptInterface
+        fun share(url: String) {
+            if (!url.startsWith("https://")) return
+            runOnUiThread {
+                val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, url)
+                try { startActivity(Intent.createChooser(send, "Compartir pin")) } catch (_: ActivityNotFoundException) { }
+            }
         }
 
         @JavascriptInterface
@@ -507,6 +558,7 @@ class MainActivity : Activity() {
         private const val SPLASH_MAX_MS = 6000L
         private const val KEY_HIDE_ADS = "hideAds"
         private const val KEY_KEYWORDS = "keywords"
+        private const val KEY_DIAG = "diag"
         private val PINTEREST_HOST = Regex("(^|\\.)pinterest\\.[a-z]{2,3}(\\.[a-z]{2})?$")
         private val LOGIN_HOSTS = listOf(
             "accounts.google.com",

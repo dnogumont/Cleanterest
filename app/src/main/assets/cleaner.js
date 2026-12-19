@@ -43,6 +43,11 @@
     if (o.is_promoted === true || o.isPromoted === true) return true;
     if (o.promoter && typeof o.promoter === 'object') return true;
     if (o.is_ad === true || o.isAd === true) return true;
+    if (o.is_sponsored === true || o.isSponsored === true) return true;
+    if (o.is_promoted_ad === true || o.isPromotedAd === true) return true;
+    if (o.is_shopping_ad === true || o.isShoppingAd === true) return true;
+    if (typeof o.ad_destination_url === 'string' && o.ad_destination_url) return true;
+    if (o.promoted_by && typeof o.promoted_by === 'object') return true;
     if (typeof o.type === 'string' && /promoted/i.test(o.type)) return true;
     if (typeof o.__typename === 'string' && /promoted|sponsored/i.test(o.__typename)) return true;
     return false;
@@ -76,14 +81,35 @@
     return false;
   }
 
+  // Listas que se han quedado vacías al quitarles anuncios.
+  var emptied = new WeakSet();
+
+  // Un bloque (carrusel, módulo de productos...) cuya lista de contenido se ha
+  // quedado vacía por quitar anuncios: también se quita, para que no deje hueco.
+  function becameEmpty(o) {
+    if (!o || typeof o !== 'object' || Array.isArray(o)) return false;
+    for (var k in o) {
+      var v = o[k];
+      if (Array.isArray(v) && emptied.has(v)) return true;
+      if (v && typeof v === 'object' && !Array.isArray(v)) {
+        for (var k2 in v) { if (Array.isArray(v[k2]) && emptied.has(v[k2])) return true; }
+      }
+    }
+    return false;
+  }
+
   function clean(node, depth) {
     if (depth > 60 || !node || typeof node !== 'object') return 0;
     var n = 0;
     if (Array.isArray(node)) {
+      var had = node.length;
       for (var i = node.length - 1; i >= 0; i--) {
-        if (isFiltered(node[i])) { node.splice(i, 1); n++; }
-        else n += clean(node[i], depth + 1);
+        if (isFiltered(node[i])) { node.splice(i, 1); n++; continue; }
+        var r = clean(node[i], depth + 1);
+        n += r;
+        if (r && becameEmpty(node[i])) node.splice(i, 1);
       }
+      if (had && !node.length && n) emptied.add(node);
     } else {
       for (var k in node) {
         if (Object.prototype.hasOwnProperty.call(node, k)) {
@@ -97,10 +123,69 @@
 
   // Comprobación barata antes de parsear: la mayoría de respuestas no traen
   // anuncios y se devuelven tal cual, sin coste extra.
-  var AD_HINT = /"(?:is_promoted|isPromoted|is_ad|isAd)"\s*:\s*true|"promoter"\s*:\s*\{|"(?:type|__typename)"\s*:\s*"[^"]*(?:romoted|ponsored)/;
+  var AD_HINT = new RegExp(
+    '"(?:is_promoted|isPromoted|is_ad|isAd|is_sponsored|isSponsored|is_promoted_ad|isPromotedAd|is_shopping_ad|isShoppingAd)"\\s*:\\s*true' +
+    '|"(?:promoter|promoted_by)"\\s*:\\s*\\{|"ad_destination_url"\\s*:\\s*"[^"]' +
+    '|"(?:type|__typename)"\\s*:\\s*"[^"]*(?:romoted|ponsored)');
 
-  function filterJsonText(text) {
+  /* ---------- Modo diagnóstico (solo si se activa en Ajustes) ---------- */
+
+  // Apunta los nombres de campos relacionados con publicidad que manda Pinterest
+  // (solo nombres y tipo de valor, nunca contenido), para poder afinar el filtro.
+  var diag = CONFIG.diag === true;
+  var diagKeys = {};
+  var diagUrls = [];
+  var DIAG_RE = /"([A-Za-z_]*(?:promot|sponsor|advertis|shopping|campaign|[Aa]d_|_ad"|[a-z]Ad[A-Z"]|isAd)[A-Za-z_]*)"\s*:\s*("[^"]{0,1}|true|false|null|-?\d|\{|\[)/g;
+  function diagRecord(url, text) {
+    if (!diag || typeof text !== 'string') return;
+    if (diagUrls.length < 40) diagUrls.push(String(url).replace(/\?.*/, '').slice(0, 120));
+    DIAG_RE.lastIndex = 0;
+    var m, count = 0;
+    while ((m = DIAG_RE.exec(text)) && count++ < 2000) {
+      var v = m[2], kind = v === 'true' || v === 'false' || v === 'null' ? v : v[0] === '"' ? 'texto' : v === '{' ? 'objeto' : v === '[' ? 'lista' : 'número';
+      var key = m[1] + ' = ' + kind;
+      diagKeys[key] = (diagKeys[key] || 0) + 1;
+    }
+  }
+
+  function describeEl(el) {
+    var parts = [el.tagName.toLowerCase()];
+    ['data-test-id', 'data-grid-item', 'role', 'aria-label', 'data-test-giftwrap'].forEach(function (a) {
+      if (el.hasAttribute && el.hasAttribute(a)) parts.push(a + '="' + String(el.getAttribute(a)).slice(0, 40) + '"');
+    });
+    return parts.join(' ');
+  }
+
+  function diagReport() {
+    var out = ['Cleanterest diagnóstico', 'url: ' + location.pathname,
+      'quitados de datos: ' + removed + ' | ocultos en página: ' + domHidden, '', '# Campos de publicidad vistos'];
+    Object.keys(diagKeys).sort().forEach(function (k) { out.push(k + '  (x' + diagKeys[k] + ')'); });
+    out.push('', '# Peticiones', diagUrls.join('\n'), '', '# Estructura en pantalla');
+    var seen = new Set();
+    for (var y = 120; y < window.innerHeight; y += 140) {
+      var el = document.elementFromPoint(window.innerWidth / 2, y), chain = [];
+      for (var i = 0; el && el !== document.body && i < 12; i++, el = el.parentElement) {
+        var d = describeEl(el);
+        if (d.indexOf(' ') !== -1) chain.push(d);
+      }
+      var line = 'y=' + y + ': ' + chain.join(' < ');
+      if (!seen.has(line)) { seen.add(line); out.push(line); }
+    }
+    // Textos cortos tipo etiqueta (p. ej. "Patrocinado") que haya en pantalla.
+    var labels = {};
+    var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null), node;
+    while ((node = walker.nextNode())) {
+      var t = node.nodeValue.trim();
+      if (t && t.length <= 25 && /promo|patroc|sponsor|anunci|public|ad\b/i.test(t)) labels[t] = 1;
+    }
+    out.push('', '# Etiquetas', Object.keys(labels).join(' | ') || '(ninguna)');
+    return out.join('\n');
+  }
+  window.__cleanterest_diag = diagReport;
+
+  function filterJsonText(text, url) {
     if (typeof text !== 'string' || text.length < 2) return text;
+    if (diag) diagRecord(url || '', text);
     var c = text.charAt(0);
     if (c !== '{' && c !== '[') return text;
     if (!keywords.length && !(hideAds && AD_HINT.test(text))) return text;
@@ -132,7 +217,7 @@
           var ct = (res.headers.get('content-type') || '').toLowerCase();
           if (ct.indexOf('json') === -1) return res;
           return res.clone().text().then(function (t) {
-            var f = filterJsonText(t);
+            var f = filterJsonText(t, url);
             if (f === t) return res;
             var h = new Headers(res.headers);
             h.delete('content-length');
@@ -168,7 +253,7 @@
             return v;
           }
           if (typeof v !== 'string') return v;
-          if (this.__cltRaw !== v) { this.__cltRaw = v; this.__cltOut = filterJsonText(v); }
+          if (this.__cltRaw !== v) { this.__cltRaw = v; this.__cltOut = filterJsonText(v, this.__cltUrl); }
           return this.__cltOut;
         }
       });
@@ -182,7 +267,7 @@
     if (type.indexOf('json') === -1) return;
     s.__cltDone = true;
     var t = s.textContent;
-    var f = filterJsonText(t);
+    var f = filterJsonText(t, 'html:' + (s.id || 'script'));
     if (f !== t) s.textContent = f;
   }
 
@@ -322,7 +407,84 @@
   });
   observer.observe(document.documentElement || document, { childList: true, subtree: true });
 
-  /* ---------- 3. Color de las barras del sistema ---------- */
+  /* ---------- 3. Mantener pulsado un pin ---------- */
+
+  // Sin el menú nativo del navegador (copiar, guardar imagen...) sobre los pines.
+  function addStyle() {
+    var st = document.createElement('style');
+    st.textContent = CARD_SEL + ' img,' + CARD_SEL + ' a{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}' +
+      '#clt-menu{position:fixed;z-index:2147483647;display:flex;gap:10px;transform:translate(-50%,-110%);animation:clt-pop .12s ease-out}' +
+      '#clt-menu button{width:52px;height:52px;border-radius:50%;border:0;background:#fff;color:#111;font:600 11px sans-serif;' +
+      'box-shadow:0 4px 14px rgba(0,0,0,.35);display:flex;align-items:center;justify-content:center}' +
+      '#clt-menu button svg{width:24px;height:24px}' +
+      '@keyframes clt-pop{from{opacity:0;transform:translate(-50%,-90%) scale(.8)}}';
+    (document.head || document.documentElement).appendChild(st);
+  }
+  if (document.head || document.documentElement) addStyle();
+  else document.addEventListener('DOMContentLoaded', addStyle);
+
+  function pinUrl(card) {
+    var a = card.querySelector('a[href*="/pin/"]');
+    return a ? new URL(a.getAttribute('href'), location.href).href : null;
+  }
+
+  // El botón "•••" del pin: abre el menú de Pinterest con sus acciones reales.
+  function overflowButton(card) {
+    var list = card.querySelectorAll('button,[role="button"]');
+    for (var i = 0; i < list.length; i++) {
+      var l = (list[i].getAttribute('aria-label') || '') + ' ' + (list[i].getAttribute('data-test-id') || '');
+      if (/m[aá]s|more|opciones|options|overflow|ellipsis/i.test(l)) return list[i];
+    }
+    return null;
+  }
+
+  function closeMenu() {
+    var m = document.getElementById('clt-menu');
+    if (m) m.remove();
+  }
+
+  var ICON_SHARE = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2l5 5h-3.5v8h-3V7H7zM4 13h3v6h10v-6h3v9H4z"/></svg>';
+  var ICON_OPEN = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M14 3h7v7h-3V8.1l-6.9 6.9-2.1-2.1L15.9 6H14zM5 5h6v3H8v8h8v-3h3v6H5z"/></svg>';
+
+  function showMenu(x, y, url) {
+    closeMenu();
+    var m = document.createElement('div');
+    m.id = 'clt-menu';
+    m.style.left = Math.min(Math.max(x, 70), window.innerWidth - 70) + 'px';
+    m.style.top = Math.max(y, 120) + 'px';
+    function btn(svg, label, fn) {
+      var b = document.createElement('button');
+      b.innerHTML = svg; b.setAttribute('aria-label', label);
+      b.addEventListener('click', function (e) { e.preventDefault(); e.stopPropagation(); closeMenu(); fn(); });
+      m.appendChild(b);
+    }
+    btn(ICON_SHARE, 'Compartir', function () {
+      try { window.CleanerBridge.share(url); } catch (e) { }
+    });
+    btn(ICON_OPEN, 'Abrir', function () { location.href = url; });
+    document.body.appendChild(m);
+    setTimeout(function () {
+      document.addEventListener('touchstart', function off(e) {
+        if (!m.contains(e.target)) { closeMenu(); document.removeEventListener('touchstart', off, true); }
+      }, true);
+    }, 0);
+  }
+
+  // En fase final (window, burbuja): si Pinterest ya ha atendido la pulsación
+  // larga, no se hace nada; si no, se abre su menú del pin o el nuestro.
+  window.addEventListener('contextmenu', function (e) {
+    if (e.defaultPrevented) return;
+    var card = e.target && e.target.closest && e.target.closest(CARD_SEL);
+    if (!card) return;
+    e.preventDefault();
+    try { window.CleanerBridge.haptic(); } catch (err) { }
+    var more = overflowButton(card);
+    if (more) { more.click(); return; }
+    var url = pinUrl(card);
+    if (url) showMenu(e.clientX, e.clientY, url);
+  });
+
+  /* ---------- 4. Color de las barras del sistema ---------- */
 
   // Busca el color de fondo real de lo que hay en lo alto de la pantalla para
   // que la app pinte las barras del sistema igual (sin franjas de otro color).
