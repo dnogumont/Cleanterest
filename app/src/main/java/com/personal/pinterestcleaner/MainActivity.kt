@@ -48,6 +48,8 @@ class MainActivity : Activity() {
     private var script: String = ""
     private var fileCallback: ValueCallback<Array<Uri>>? = null
     private var popupDialog: Dialog? = null
+    @Volatile private var removedFromData = 0
+    @Volatile private var hiddenOnPage = 0
     private val prefs by lazy { getSharedPreferences("cleanterest", MODE_PRIVATE) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -269,9 +271,16 @@ class MainActivity : Activity() {
             minLines = 3
             gravity = Gravity.TOP or Gravity.START
         }
+        val stats = TextView(this).apply {
+            text = "En esta sesión: $removedFromData anuncios quitados del feed" +
+                if (hiddenOnPage > 0) " y $hiddenOnPage ocultos en la página." else "."
+            setPadding(0, dp(12), 0, 0)
+            alpha = 0.7f
+        }
         layout.addView(hideAds)
         layout.addView(label)
         layout.addView(words)
+        layout.addView(stats)
 
         AlertDialog.Builder(this)
             .setTitle("Cleanterest")
@@ -291,8 +300,9 @@ class MainActivity : Activity() {
 
     private inner class Bridge {
         @JavascriptInterface
-        fun report(count: Int) {
-            // Ya no se muestra; se mantiene por si se quiere volver a enseñar.
+        fun report(fromData: Int, onPage: Int) {
+            removedFromData = fromData
+            hiddenOnPage = onPage
         }
 
         @JavascriptInterface

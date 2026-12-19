@@ -18,17 +18,21 @@
     .map(function (k) { return String(k).toLowerCase().trim(); })
     .filter(Boolean);
 
-  var removed = 0;
+  var removed = 0;   // quitados de los datos (no dejan hueco)
+  var domHidden = 0; // ocultos en la página (red de seguridad)
   var reportTimer = null;
-  window.__cleanterest = { removed: function () { return removed; } };
+  window.__cleanterest = { removed: function () { return removed; }, hidden: function () { return domHidden; } };
 
   function report() {
-    try { window.CleanerBridge && window.CleanerBridge.report(removed); } catch (e) { }
+    try { window.CleanerBridge && window.CleanerBridge.report(removed, domHidden); } catch (e) { }
+  }
+  function scheduleReport() {
+    if (!reportTimer) reportTimer = setTimeout(function () { reportTimer = null; report(); }, 300);
   }
   function bump(n) {
     if (!n) return;
     removed += n;
-    if (!reportTimer) reportTimer = setTimeout(function () { reportTimer = null; report(); }, 300);
+    scheduleReport();
   }
 
   /* ---------- 1. Filtrado de datos ---------- */
@@ -37,7 +41,6 @@
     if (o.is_promoted === true || o.isPromoted === true) return true;
     if (o.promoter && typeof o.promoter === 'object') return true;
     if (o.is_ad === true || o.isAd === true) return true;
-    if (o.sponsorship && typeof o.sponsorship === 'object') return true;
     if (typeof o.type === 'string' && /promoted/i.test(o.type)) return true;
     if (typeof o.__typename === 'string' && /promoted|sponsored/i.test(o.__typename)) return true;
     return false;
@@ -92,7 +95,7 @@
 
   // Comprobación barata antes de parsear: la mayoría de respuestas no traen
   // anuncios y se devuelven tal cual, sin coste extra.
-  var AD_HINT = /"(?:is_promoted|isPromoted|is_ad|isAd)"\s*:\s*true|"(?:promoter|sponsorship)"\s*:\s*\{|"(?:type|__typename)"\s*:\s*"[^"]*(?:romoted|ponsored)/;
+  var AD_HINT = /"(?:is_promoted|isPromoted|is_ad|isAd)"\s*:\s*true|"promoter"\s*:\s*\{|"(?:type|__typename)"\s*:\s*"[^"]*(?:romoted|ponsored)/;
 
   function filterJsonText(text) {
     if (typeof text !== 'string' || text.length < 2) return text;
@@ -181,123 +184,53 @@
 
   /* ---------- 2. Red de seguridad en el DOM ---------- */
 
-  var CARD_SEL = '[data-grid-item],[role="listitem"],[data-test-id="pin"],[data-test-id="pinWrapper"]';
-  // Incluye las reglas de EasyList para Pinterest (pie del pin con enlace nofollow del anunciante).
-  var AD_SEL = '[data-test-id*="promoted" i],[data-test-id*="sponsor" i],[data-test-id="giftWrap"],[data-test-giftwrap],' +
-    '[data-test-id="pinrep-footer"] a[rel~="nofollow"],a[href*="/ads/"],a[href*="ads.pinterest"]';
+  /*
+   * Solo para anuncios que se cuelen del filtro de datos. Es deliberadamente
+   * estricta: únicamente tarjetas del feed con la etiqueta exacta de
+   * patrocinio. No se mueven los demás pines (Pinterest solo pinta lo que cree
+   * que está en pantalla, y moverlos deja zonas negras).
+   */
+  var CARD_SEL = '[data-grid-item]';
+  var AD_SEL = '[data-test-id*="promoted" i]';
   var AD_LABELS = ['promocionado', 'promocionada', 'promoted', 'patrocinado', 'patrocinada', 'sponsored',
-    'anuncio', 'publicidad', 'ad', 'contenido patrocinado', 'pin promocionado', 'promoted pin'];
-  var AD_PREFIX = /^(promocionado|promocionada|promoted|patrocinado|patrocinada|sponsored) (por|by)\b/;
+    'pin promocionado', 'promoted pin', 'contenido patrocinado',
+    'promocionado por', 'promocionada por', 'promoted by', 'patrocinado por', 'patrocinada por', 'sponsored by'];
+  var AD_PREFIX = /^(promocionado|promocionada|promoted|patrocinado|patrocinada|sponsored) (por|by) \S/;
 
   function isAdLabel(t) {
     t = t.toLowerCase().replace(/[·•:|]/g, ' ').replace(/\s+/g, ' ').trim();
-    if (!t || t.length > 80) return false;
+    if (!t || t.length > 60) return false;
     return AD_LABELS.indexOf(t) !== -1 || AD_PREFIX.test(t);
   }
 
-  /*
-   * Pinterest coloca cada pin con posición absoluta. Si solo ocultamos una
-   * tarjeta queda un hueco, así que guardamos dónde estaba ("agujero") y
-   * subimos los pines de debajo de esa columna con la propiedad CSS
-   * `translate`, que se suma a la posición de Pinterest sin pisarla.
-   */
-  var holes = new Map(); // contenedor -> [{el, x, y, h}]
-  var compactQueue = new Set();
-  var compactScheduled = false;
-
-  function num(v) { var n = parseFloat(v); return isNaN(n) ? 0 : n; }
-
-  function gridPos(el) {
-    var st = el.style;
-    if (!st) return null;
-    var t = st.transform || '', m, tx = 0, ty = 0, has = false;
-    if ((m = /translate(?:3d)?\(\s*(-?[\d.]+)px\s*,\s*(-?[\d.]+)px/.exec(t))) { tx = +m[1]; ty = +m[2]; has = true; }
-    else {
-      if ((m = /translateX\(\s*(-?[\d.]+)px/.exec(t))) { tx = +m[1]; has = true; }
-      if ((m = /translateY\(\s*(-?[\d.]+)px/.exec(t))) { ty = +m[1]; has = true; }
-    }
-    if (st.left || st.top) has = true;
-    if (!has) return null;
-    return { x: num(st.left) + tx, y: num(st.top) + ty };
-  }
-
-  // El elemento que Pinterest posiciona puede ser la tarjeta o uno de sus padres.
-  function positioned(card) {
-    var el = card;
-    for (var i = 0; i < 3 && el && el !== document.body; i++, el = el.parentElement) {
-      if (gridPos(el)) return el;
-    }
-    return null;
-  }
+  // Freno de seguridad: si en un mismo feed se ocultan demasiados pines, es que
+  // la detección se equivoca; se vuelven a mostrar y se deja de ocultar ahí.
+  var hiddenBy = new Map(); // contenedor -> [tarjetas ocultas]
+  var disabledIn = new WeakSet();
 
   function hideCard(el) {
     if (!el || !el.closest) return 0;
     var card = el.closest(CARD_SEL);
     if (!card || card.__cltHidden) return 0;
-    // Nunca ocultar algo enorme (p. ej. el pin abierto o la página entera).
+    var c = card.parentElement;
+    if (!c || disabledIn.has(c)) return 0;
     if (card.offsetHeight > window.innerHeight * 1.5 || card.offsetWidth > window.innerWidth * 0.9) return 0;
-    var item = positioned(card) || card;
-    if (item.__cltHidden) return 0;
-    card.__cltHidden = item.__cltHidden = true;
-    var pos = gridPos(item);
-    if (pos && item.parentElement) {
-      var c = item.parentElement;
-      if (!holes.has(c)) holes.set(c, []);
-      holes.get(c).push({ el: item, x: pos.x, y: pos.y, h: item.offsetHeight });
-      scheduleCompact(c);
+    var list = hiddenBy.get(c) || [];
+    var total = c.querySelectorAll(':scope > ' + CARD_SEL).length || c.children.length;
+    if (list.length + 1 > 3 && (list.length + 1) > total * 0.2) {
+      list.forEach(function (h) { h.style.removeProperty('display'); h.__cltHidden = false; });
+      domHidden -= list.length;
+      hiddenBy.delete(c);
+      disabledIn.add(c);
+      report();
+      return 0;
     }
-    item.style.setProperty('display', 'none', 'important');
+    card.__cltHidden = true;
+    card.style.setProperty('display', 'none', 'important');
+    list.push(card);
+    hiddenBy.set(c, list);
     return 1;
   }
-
-  function scheduleCompact(c) {
-    compactQueue.add(c);
-    if (!compactScheduled) {
-      compactScheduled = true;
-      (window.requestAnimationFrame || setTimeout)(runCompact);
-    }
-  }
-
-  function runCompact() {
-    compactScheduled = false;
-    var list = Array.from(compactQueue); compactQueue.clear();
-    list.forEach(compact);
-  }
-
-  function sameCol(a, b) { return Math.abs(a.x - b.x) < 2; }
-
-  function compact(c) {
-    var hs = holes.get(c);
-    if (!hs) return;
-    if (!c.isConnected) { holes.delete(c); return; }
-    // Si Pinterest ha recolocado un pin oculto, actualizamos su agujero.
-    hs.forEach(function (h) {
-      if (h.el.isConnected) { var p = gridPos(h.el); if (p) { h.x = p.x; h.y = p.y; } }
-    });
-    var items = [];
-    for (var i = 0; i < c.children.length; i++) {
-      var ch = c.children[i];
-      if (ch.__cltHidden) continue;
-      var p = gridPos(ch);
-      if (p) items.push({ el: ch, x: p.x, y: p.y });
-    }
-    // Tamaño de cada agujero = distancia hasta el siguiente pin de su columna (incluye el margen).
-    hs.forEach(function (h) {
-      var next = Infinity;
-      items.concat(hs).forEach(function (o) {
-        if (o !== h && sameCol(o, h) && o.y > h.y + 1 && o.y < next) next = o.y;
-      });
-      h.size = next !== Infinity ? next - h.y : h.h;
-    });
-    items.forEach(function (it) {
-      var shift = 0;
-      hs.forEach(function (h) { if (sameCol(h, it) && h.y < it.y) shift += h.size; });
-      var v = shift ? '0px ' + (-shift) + 'px' : '';
-      if (it.el.style.translate !== v) it.el.style.translate = v;
-    });
-  }
-
-  window.addEventListener('resize', function () { holes.forEach(function (_, c) { scheduleCompact(c); }); });
 
   function scan(root) {
     if (!root || !root.querySelectorAll) return;
@@ -309,25 +242,24 @@
     if (hideAds) {
       list = root.querySelectorAll(AD_SEL);
       for (i = 0; i < list.length; i++) n += hideCard(list[i]);
-      list = root.querySelectorAll('[aria-label],[title]');
+      list = root.querySelectorAll('[aria-label]');
       for (i = 0; i < list.length; i++) {
-        var a = list[i].getAttribute('aria-label') || list[i].getAttribute('title') || '';
-        if (isAdLabel(a)) n += hideCard(list[i]);
+        if (isAdLabel(list[i].getAttribute('aria-label') || '')) n += hideCard(list[i]);
       }
       var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
       var node;
       while ((node = walker.nextNode())) {
-        if (node.nodeValue.length <= 80 && isAdLabel(node.nodeValue)) n += hideCard(node.parentElement);
+        if (node.nodeValue.length <= 60 && isAdLabel(node.nodeValue)) n += hideCard(node.parentElement);
       }
     }
     if (keywords.length) {
-      list = root.querySelectorAll('img[alt],[data-grid-item] [aria-label]');
+      list = root.querySelectorAll('[data-grid-item] img[alt]');
       for (i = 0; i < list.length; i++) {
-        var txt = (list[i].getAttribute('alt') || list[i].getAttribute('aria-label') || '').toLowerCase();
+        var txt = (list[i].getAttribute('alt') || '').toLowerCase();
         if (txt && hasKeyword(txt)) n += hideCard(list[i]);
       }
     }
-    bump(n);
+    if (n) { domHidden += n; scheduleReport(); }
   }
 
   var pending = [];
@@ -341,13 +273,7 @@
 
   var observer = new MutationObserver(function (muts) {
     for (var i = 0; i < muts.length; i++) {
-      var mu = muts[i];
-      if (holes.size) {
-        var host = mu.type === 'attributes' ? mu.target.parentElement : mu.target;
-        if (host && holes.has(host)) scheduleCompact(host);
-      }
-      if (mu.type !== 'childList') continue;
-      var added = mu.addedNodes;
+      var added = muts[i].addedNodes;
       for (var j = 0; j < added.length; j++) {
         var nd = added[j];
         if (nd.nodeType !== 1) continue;
@@ -361,9 +287,7 @@
       (window.requestAnimationFrame || setTimeout)(flush);
     }
   });
-  observer.observe(document.documentElement || document, {
-    childList: true, subtree: true, attributes: true, attributeFilter: ['style']
-  });
+  observer.observe(document.documentElement || document, { childList: true, subtree: true });
 
   /* ---------- 3. Color de las barras del sistema ---------- */
 
