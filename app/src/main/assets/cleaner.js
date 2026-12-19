@@ -306,6 +306,18 @@
   var diagUrls = [];
   var DIAG_RE = /"([A-Za-z_]*(?:promot|sponsor|advertis|shopping|campaign|[Aa]d_|_ad"|[a-z]Ad[A-Z"]|isAd)[A-Za-z_]*)"\s*:\s*("[^"]{0,1}|true|false|null|-?\d|\{|\[)/g;
   var diagCalls = [];
+  var EXP_KEY_RE = /(^|_)(exp|aid|web|mweb|dweb|ace|hf|auth|spx|smb|pbm|ngapi|sterling|pinnacle|shopify|boost|catalog|media_library|perf_plus)_|_(exp|experiment|gate|fix|logging|staging|production|aa|mvp|alpha)$/;
+  var hookCount = { fetch: 0, xhr: 0 };
+  // Registro de los últimos guardados (cómo se abrió la lista y si funcionó).
+  var SAVE_LOG_KEY = 'clt_save_log';
+  function saveLog(msg) {
+    try {
+      var l = JSON.parse(localStorage.getItem(SAVE_LOG_KEY) || '[]');
+      var d = new Date();
+      l.push(('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2) + ':' + ('0' + d.getSeconds()).slice(-2) + ' ' + msg);
+      localStorage.setItem(SAVE_LOG_KEY, JSON.stringify(l.slice(-10)));
+    } catch (e) { }
+  }
   function diagCall(kind, url, status, ct) {
     if (!diag) return;
     var u = String(url || '').replace(/^https?:\/\/[^/]+/, '');
@@ -321,6 +333,7 @@
     var m, count = 0;
     while ((m = DIAG_RE.exec(text)) && count++ < 2000) {
       var v = m[2], kind = v === 'true' || v === 'false' || v === 'null' ? v : v[0] === '"' ? 'texto' : v === '{' ? 'objeto' : v === '[' ? 'lista' : 'número';
+      if (EXP_KEY_RE.test(m[1])) continue; // interruptores de experimentos, no anuncios
       var key = m[1] + ' = ' + kind;
       diagKeys[key] = (diagKeys[key] || 0) + 1;
     }
@@ -346,7 +359,9 @@
   function diagReport() {
     var out = ['Cleanterest diagnóstico', 'url: ' + location.pathname,
       'quitados de datos: ' + removed + ' | ocultos en página: ' + domHidden,
-      'tableros: ' + (window.__cltBoardsInfo ? window.__cltBoardsInfo() : '?'), '',
+      'tableros: ' + (window.__cltBoardsInfo ? window.__cltBoardsInfo() : '?'),
+      'peticiones vistas: fetch ' + hookCount.fetch + ' | xhr ' + hookCount.xhr, '',
+      '# Últimos guardados', (function () { try { return JSON.parse(localStorage.getItem(SAVE_LOG_KEY) || '[]').join('\n'); } catch (e) { return ''; } })() || '(ninguno)', '',
       '# Errores de la página', diagErrors.join('\n') || '(ninguno)', '', '# Campos de publicidad vistos'];
     Object.keys(diagKeys).sort().forEach(function (k) { out.push(k + '  (x' + diagKeys[k] + ')'); });
     out.push('', '# Llamadas de red (todas)', diagCalls.join('\n') || '(ninguna)', '', '# Peticiones revisadas', diagUrls.join('\n'), '', '# Estructura en pantalla');
@@ -411,6 +426,7 @@
         : (typeof URL !== 'undefined' && input instanceof URL) ? input.href
         : (input && input.url) || '';
       var reqBody = arguments[1] && arguments[1].body;
+      hookCount.fetch++;
       try {
         var hh = arguments[1] && arguments[1].headers;
         if (hh) {
@@ -452,6 +468,7 @@
     var origSend = XP.send;
     XP.send = function (body) {
       var xhr = this, u = this.__cltUrl;
+      hookCount.xhr++;
       if (diag && isPinterestApi(u)) {
         xhr.addEventListener('loadend', function () { try { diagCall('xhr', u, xhr.status, xhr.getResponseHeader('content-type')); } catch (e) { } });
       }
@@ -895,7 +912,13 @@
     var body = 'source_url=' + encodeURIComponent(location.pathname) +
       '&data=' + encodeURIComponent(JSON.stringify({ options: options, context: {} }));
     return rawFetch('/resource/' + name + '/create/', { method: 'POST', headers: apiHeaders(true), body: body, credentials: 'same-origin' })
-      .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); });
+      .then(function (r) {
+        if (r.ok) return r.json();
+        return r.text().then(function (t) {
+          var msg = ''; try { var j = JSON.parse(t); msg = (j.resource_response && j.resource_response.error && (j.resource_response.error.message || j.resource_response.error.code)) || j.message || ''; } catch (e) { }
+          throw new Error('HTTP ' + r.status + (msg ? ' ' + String(msg).slice(0, 80) : ''));
+        });
+      });
   }
 
   /* Tableros del usuario: se cargan en segundo plano para abrir la lista al instante. */
@@ -986,8 +1009,10 @@
   setTimeout(function () { if (csrf()) refreshBoards().catch(function () { }); }, 1500);
 
   function cardPin(card) {
+    var id = cardPinId(card);
+    if (id) return id;
     var a = pinLink(card);
-    var m = a && /\/pin\/(\d+)/.exec(a.getAttribute('href') || '');
+    var m = a && /\/pin\/(?:[^\/?#]*--)?([A-Za-z0-9_-]+)\/?/.exec(a.getAttribute('href') || '');
     return m ? m[1] : '';
   }
 
@@ -1000,19 +1025,22 @@
 
   function saveToBoard(pinId, board, card, btn) {
     showToast('Guardado en ' + board.name);
+    var t0 = Date.now();
     apiCreate('RepinResource', {
       board_id: board.id, pin_id: pinId, clientTrackingParams: null,
       description: '', is_buyable_pin: false, link: null, title: null
     }).then(function (j) {
       var b = j && j.resource_response && j.resource_response.data && j.resource_response.data.board;
       var name = (b && b.name) || board.name;
+      saveLog('guardado OK en ' + (Date.now() - t0) + ' ms');
       savedIn[pinId] = name;
       try { localStorage.setItem(SAVED_KEY, JSON.stringify(savedIn)); } catch (e) { }
       if (boardCache) {
         boardCache.recent = uniq([board].concat(boardCache.recent || [])).slice(0, 5);
         try { localStorage.setItem(BOARDS_KEY, JSON.stringify(boardCache)); } catch (e) { }
       }
-    }).catch(function () {
+    }).catch(function (err) {
+      saveLog('guardado FALLÓ: ' + String(err && err.message || err).slice(0, 100) + ' (pin ' + pinId + ')');
       showToast('No se ha podido guardar con la lista rápida');
       nativeSave(card, btn);
     });
@@ -1099,7 +1127,7 @@
     if (bypassSave) return;
     // Sin lista guardada solo se abre la rápida si hay sesión y no ha fallado antes.
     var ready = boardCache && boardCache.all && boardCache.all.length;
-    if (!ready && (!csrf() || boardsError)) return;
+    if (!ready && (!csrf() || boardsError)) { if (/^(guardar|save)\b/i.test(((e.target && e.target.closest && (e.target.closest('button,[role="button"]') || {}).textContent) || '').trim())) saveLog('botón Guardar → lista de Pinterest (sin tableros' + (boardsError ? ': ' + boardsError : '') + ')'); return; }
     var btn = e.target && e.target.closest && e.target.closest('button,[role="button"]');
     if (!btn || btn.closest('#clt-picker,#clt-menu,[role="dialog"],[aria-modal="true"],form')) return;
     if (btn.getAttribute('type') === 'submit') return;
@@ -1108,10 +1136,11 @@
     if (/^(guardado|saved)/.test(label)) return;
     var card = btn.closest(CARD_SEL);
     var pinId = card ? cardPin(card) : ((/\/pin\/(\d+)/.exec(location.pathname) || [])[1] || '');
-    if (!pinId) return;
+    if (!pinId) { saveLog('botón Guardar → lista de Pinterest (pin sin id)'); return; }
     e.preventDefault();
     e.stopPropagation();
     e.stopImmediatePropagation();
+    saveLog('botón Guardar → lista rápida');
     openPicker(pinId, card, btn);
   }, true);
 
@@ -1157,7 +1186,10 @@
     }
 
     var items = [
-      { icon: ICON_SAVE, label: 'Guardar', run: function () { if (pinId) openPicker(pinId, card); else savePin(card); } },
+      { icon: ICON_SAVE, label: 'Guardar', run: function () {
+        if (pinId) { saveLog('menú → lista rápida'); openPicker(pinId, card); }
+        else { saveLog('menú → lista de Pinterest (pin sin id: ' + ((pinLink(card) || {}).getAttribute ? pinLink(card).getAttribute('href') : 'sin enlace') + ')'); savePin(card); }
+      } },
       { icon: ICON_SHARE, label: 'Compartir', run: function () { try { window.CleanerBridge.share(url || ''); } catch (e) { } } },
       { icon: ICON_DOWNLOAD, label: 'Descargar', run: function () { try { window.CleanerBridge.download(image || ''); } catch (e) { } } },
       { icon: ICON_MORE, label: 'Ver más como esto', run: function () { var a = pinLink(card); if (a) a.click(); } }
