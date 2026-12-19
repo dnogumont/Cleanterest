@@ -1,0 +1,12 @@
+<resources>
+    <!-- Modo oscuro: con un tema oscuro, el WebView pide a Pinterest su versión
+         oscura (prefers-color-scheme: dark), igual que la app oficial. -->
+    <style name="AppTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:colorAccent">#E6005C</item>
+        <item name="android:windowBackground">@color/dark_bg</item>
+        <item name="android:statusBarColor">@color/dark_bg</item>
+        <item name="android:navigationBarColor">@color/dark_bg</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+    </style>
+</resources>

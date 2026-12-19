@@ -6,10 +6,8 @@ import android.app.AlertDialog
 import android.app.Dialog
 import android.content.ActivityNotFoundException
 import android.content.Intent
-import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.Color
-import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -31,7 +29,6 @@ import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.webkit.ScriptHandler
 import androidx.webkit.WebViewCompat
@@ -46,8 +43,7 @@ import java.io.ByteArrayInputStream
  */
 class MainActivity : Activity() {
     private lateinit var web: WebView
-    private lateinit var progress: ProgressBar
-    private lateinit var badge: TextView
+    private lateinit var root: FrameLayout
     private var scriptHandler: ScriptHandler? = null
     private var script: String = ""
     private var fileCallback: ValueCallback<Array<Uri>>? = null
@@ -57,37 +53,62 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        val root = FrameLayout(this).apply { setBackgroundColor(Color.WHITE) }
-        web = WebView(this)
-        progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-            max = 100
-            progressTintList = ColorStateList.valueOf(ACCENT)
-        }
-        badge = TextView(this).apply {
-            text = "🧹 0"
-            textSize = 13f
-            setTextColor(Color.WHITE)
-            setPadding(dp(12), dp(6), dp(12), dp(6))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(20).toFloat()
-                setColor(0xCC202124.toInt())
-            }
-            contentDescription = "Ajustes de Cleanterest"
-            setOnClickListener { showSettings() }
-        }
+        root = FrameLayout(this)
+        web = WebView(this).apply { setBackgroundColor(Color.TRANSPARENT) }
         root.addView(web, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        root.addView(progress, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(3), Gravity.TOP))
-        root.addView(badge, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.END
-        ).apply { setMargins(0, 0, dp(12), dp(76)) })
         applySystemBarInsets(root)
         setContentView(root)
+        // Hasta que cargue la página: el color de fondo del modo del sistema.
+        applyBarColor(if (isNightMode()) DARK_BG else Color.WHITE)
 
         configureWebView()
         installScript()
 
         if (savedInstanceState != null) web.restoreState(savedInstanceState)
         else web.loadUrl(intent?.data?.takeIf { isPinterest(it) }?.toString() ?: HOME)
+        if (intent?.action == ACTION_SETTINGS) showSettings()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        when {
+            intent.action == ACTION_SETTINGS -> showSettings()
+            intent.data?.let { isPinterest(it) } == true -> web.loadUrl(intent.data.toString())
+        }
+    }
+
+    private fun isNightMode(): Boolean =
+        (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+            android.content.res.Configuration.UI_MODE_NIGHT_YES
+
+    /** Pinta las barras del sistema del mismo color que la página, como la app oficial. */
+    @Suppress("DEPRECATION")
+    private fun applyBarColor(color: Int) {
+        root.setBackgroundColor(color)
+        window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(color))
+        if (Build.VERSION.SDK_INT < 35) {
+            window.statusBarColor = color
+            window.navigationBarColor = color
+        }
+        val light = Color.luminance(color) > 0.5f
+        if (Build.VERSION.SDK_INT >= 30) {
+            val flags = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            window.insetsController?.setSystemBarsAppearance(if (light) flags else 0, flags)
+        } else {
+            val flags = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+            val v = window.decorView
+            v.systemUiVisibility = if (light) v.systemUiVisibility or flags else v.systemUiVisibility and flags.inv()
+        }
+    }
+
+    private fun parseCssColor(css: String): Int? {
+        val m = Regex("rgba?\\(\\s*(\\d+)[ ,]+(\\d+)[ ,]+(\\d+)(?:[ ,/]+([\\d.]+))?").find(css) ?: return null
+        val (r, g, b) = m.destructured
+        val a = m.groupValues[4].toFloatOrNull() ?: 1f
+        if (a < 0.5f) return null
+        return Color.rgb(r.toInt(), g.toInt(), b.toInt())
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -118,23 +139,16 @@ class MainActivity : Activity() {
             }
 
             override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
-                progress.visibility = View.VISIBLE
                 if (scriptHandler == null) view.evaluateJavascript(script, null)
             }
 
             override fun onPageFinished(view: WebView, url: String?) {
-                progress.visibility = View.GONE
                 // El script ignora la segunda inyección si ya está activo.
                 view.evaluateJavascript(script, null)
                 CookieManager.getInstance().flush()
             }
         }
         web.webChromeClient = object : WebChromeClient() {
-            override fun onProgressChanged(view: WebView, newProgress: Int) {
-                progress.progress = newProgress
-                progress.visibility = if (newProgress < 100) View.VISIBLE else View.GONE
-            }
-
             // Ventanas emergentes (inicio de sesión con Google o Facebook): se abren
             // dentro de la app para que el resultado vuelva a Pinterest.
             override fun onCreateWindow(
@@ -268,7 +282,6 @@ class MainActivity : Activity() {
                     .putString(KEY_KEYWORDS, words.text.toString())
                     .apply()
                 installScript()
-                badge.text = "🧹 0"
                 web.reload()
             }
             .setNeutralButton("Recargar") { _, _ -> web.reload() }
@@ -279,7 +292,13 @@ class MainActivity : Activity() {
     private inner class Bridge {
         @JavascriptInterface
         fun report(count: Int) {
-            runOnUiThread { badge.text = "🧹 $count" }
+            // Ya no se muestra; se mantiene por si se quiere volver a enseñar.
+        }
+
+        @JavascriptInterface
+        fun theme(css: String) {
+            val color = parseCssColor(css) ?: return
+            runOnUiThread { applyBarColor(color) }
         }
     }
 
@@ -361,9 +380,10 @@ class MainActivity : Activity() {
     companion object {
         private const val HOME = "https://www.pinterest.es/"
         private const val REQUEST_FILE = 41
+        const val ACTION_SETTINGS = "com.personal.pinterestcleaner.SETTINGS"
+        private val DARK_BG = Color.rgb(17, 17, 17)
         private const val KEY_HIDE_ADS = "hideAds"
         private const val KEY_KEYWORDS = "keywords"
-        private const val ACCENT = 0xFFE60023.toInt()
         private val PINTEREST_HOST = Regex("(^|\\.)pinterest\\.[a-z]{2,3}(\\.[a-z]{2})?$")
         private val LOGIN_HOSTS = listOf(
             "accounts.google.com",

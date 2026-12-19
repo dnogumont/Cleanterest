@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">Cleanterest</string>
+    <string name="shortcut_settings">Ajustes</string>
 </resources>

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Mantén pulsado el icono de la app para ver "Ajustes". -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="settings"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_settings"
+        android:shortcutShortLabel="@string/shortcut_settings">
+        <intent
+            android:action="com.personal.pinterestcleaner.SETTINGS"
+            android:targetPackage="com.personal.pinterestcleaner"
+            android:targetClass="com.personal.pinterestcleaner.MainActivity" />
+    </shortcut>
+</shortcuts>

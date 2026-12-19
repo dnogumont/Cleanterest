@@ -14,7 +14,8 @@ No necesita permisos especiales (solo Internet), no modifica la app oficial de P
 - Filtro de palabras: oculta los pines cuyo título o descripción contenga las palabras que elijas.
 - Bloquea los rastreadores publicitarios (Google Ads y la etiqueta de conversión de Pinterest).
 - Ignora los avisos de «Abrir en la app».
-- Contador 🧹 con los pines ocultos. Tócalo para abrir los ajustes.
+- Ajustes (quitar publicidad y palabras bloqueadas): mantén pulsado el icono de la app y elige «Ajustes».
+- Barras del sistema del mismo color que la página y modo oscuro automático, como la app oficial.
 
 ## Descargar la APK
 

@@ -336,6 +336,7 @@
     scheduled = false;
     var roots = pending; pending = [];
     for (var i = 0; i < roots.length; i++) if (roots[i].isConnected) scan(roots[i]);
+    scheduleTheme();
   }
 
   var observer = new MutationObserver(function (muts) {
@@ -364,7 +365,38 @@
     childList: true, subtree: true, attributes: true, attributeFilter: ['style']
   });
 
-  function fullScan() { scan(document.documentElement); report(); }
+  /* ---------- 3. Color de las barras del sistema ---------- */
+
+  // Busca el color de fondo real de lo que hay en lo alto de la pantalla para
+  // que la app pinte las barras del sistema igual (sin franjas de otro color).
+  var lastTheme = '';
+  var themeTimer = null;
+  function bgAt(x, y) {
+    var el = document.elementFromPoint(x, y);
+    while (el && el.nodeType === 1) {
+      var c = getComputedStyle(el).backgroundColor;
+      if (c && c !== 'transparent' && !/rgba\([^)]*,\s*0\)$/.test(c)) return c;
+      el = el.parentElement;
+    }
+    var b = document.body && getComputedStyle(document.body).backgroundColor;
+    if (b && b !== 'transparent' && !/,\s*0\)$/.test(b)) return b;
+    return getComputedStyle(document.documentElement).backgroundColor;
+  }
+  function reportTheme() {
+    themeTimer = null;
+    try {
+      var c = bgAt(Math.round(window.innerWidth / 2), 2);
+      if (c && c !== lastTheme) { lastTheme = c; window.CleanerBridge && window.CleanerBridge.theme(c); }
+    } catch (e) { }
+  }
+  function scheduleTheme() { if (!themeTimer) themeTimer = setTimeout(reportTheme, 250); }
+  window.addEventListener('scroll', scheduleTheme, { passive: true });
+  if (window.matchMedia) {
+    var mq = window.matchMedia('(prefers-color-scheme: dark)');
+    if (mq.addEventListener) mq.addEventListener('change', scheduleTheme);
+  }
+
+  function fullScan() { scan(document.documentElement); report(); reportTheme(); }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', fullScan);
   else fullScan();
 })();
