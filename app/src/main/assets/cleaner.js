@@ -16,47 +16,62 @@
 
   var CONFIG = __CONFIG__;
 
-  /* ---------- 0. Modo oscuro desde el primer instante ---------- */
+  /* ---------- 0. Modo oscuro estable ---------- */
 
   /*
-   * Pinterest web dibuja primero la página en claro y tarda varios segundos en
-   * pasar a oscuro. Si el móvil está en modo oscuro, mientras la página siga
-   * clara se invierten sus colores (las fotos se dejan como están), y en cuanto
-   * Pinterest pasa a oscuro de verdad se quita la inversión. Sin fogonazo.
+   * Con el móvil en oscuro, la app activa el oscurecido automático del motor
+   * del WebView, que oscurece la página desde el primer pintado y deja las
+   * fotos como están. Para que no se desactive ni cambie a mitad de carga:
+   *  - las declaraciones de "admito modo oscuro" de la página se cambian a
+   *    "light" (si no, el motor deja de oscurecer mientras Pinterest aún pinta claro);
+   *  - a los scripts de Pinterest se les dice que el sistema está en claro, para
+   *    que no salten de un modo a otro: el oscurecido lo pone siempre el motor.
    */
-  var wantDark = !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
-  var invertOn = false;
-  var darkStyle = null;
-  var DARK_CSS =
-    'html.clt-invert{filter:invert(1) hue-rotate(180deg);background:#fff}' +
-    'html.clt-invert img,html.clt-invert video,html.clt-invert canvas,html.clt-invert iframe,' +
-    'html.clt-invert [style*="background-image"]{filter:invert(1) hue-rotate(180deg)}';
-
-  // El estilo se (re)crea si hace falta: al inicio la página aún puede no existir.
-  function ensureDarkStyle() {
-    var root = document.documentElement;
-    if (!root) return false;
-    if (!darkStyle) { darkStyle = document.createElement('style'); darkStyle.textContent = DARK_CSS; }
-    if (!darkStyle.isConnected) (document.head || root).appendChild(darkStyle);
-    return true;
-  }
-  function setInvert(on) {
-    if (!document.documentElement) return;
-    if (on) ensureDarkStyle();
-    if (on === invertOn) return;
-    invertOn = on;
-    document.documentElement.classList.toggle('clt-invert', on);
-    if (typeof scheduleTheme === 'function') scheduleTheme();
-  }
-  if (wantDark) {
-    if (document.documentElement) setInvert(true); // la página en blanco inicial ya se ve oscura
+  var forceDark = CONFIG.forceDark === true;
+  if (forceDark) {
+    var fixMeta = function (m) {
+      if (m && m.tagName === 'META' && (m.getAttribute('name') || '').toLowerCase() === 'color-scheme' &&
+          m.getAttribute('content') !== 'light') m.setAttribute('content', 'light');
+    };
+    var addSchemeStyle = function () {
+      var st = document.createElement('style');
+      st.textContent = ':root{color-scheme:light !important}';
+      (document.head || document.documentElement).appendChild(st);
+      var metas = document.getElementsByTagName('meta');
+      for (var i = 0; i < metas.length; i++) fixMeta(metas[i]);
+    };
+    if (document.documentElement) addSchemeStyle();
     else {
       var waitRoot = new MutationObserver(function () {
-        if (document.documentElement) { waitRoot.disconnect(); setInvert(true); }
+        if (document.documentElement) { waitRoot.disconnect(); addSchemeStyle(); }
       });
       waitRoot.observe(document, { childList: true });
     }
+    new MutationObserver(function (muts) {
+      for (var i = 0; i < muts.length; i++) {
+        var m = muts[i];
+        if (m.type === 'attributes') fixMeta(m.target);
+        else for (var j = 0; j < m.addedNodes.length; j++) {
+          var n = m.addedNodes[j];
+          if (n.tagName === 'META') fixMeta(n);
+          else if (n.tagName === 'HEAD' && n.getElementsByTagName) {
+            var ms = n.getElementsByTagName('meta');
+            for (var k = 0; k < ms.length; k++) fixMeta(ms[k]);
+          }
+        }
+      }
+    }).observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['content'] });
+
+    var origMatchMedia = window.matchMedia;
+    if (origMatchMedia) {
+      window.matchMedia = function (q) {
+        var str = String(q);
+        if (/prefers-color-scheme\s*:\s*dark/i.test(str)) return origMatchMedia.call(window, str.replace(/dark/ig, 'light'));
+        return origMatchMedia.apply(window, arguments);
+      };
+    }
   }
+
   var hideAds = CONFIG.hideAds !== false;
   var keywords = (CONFIG.keywords || [])
     .map(function (k) { return String(k).toLowerCase().trim(); })
@@ -538,8 +553,8 @@
 
   /* Guardar: se abre el pin y se pulsa su botón "Guardar", como haría el usuario. */
   var autoSave = null; // { path, until }
-  function isSaveButton(b) {
-    if (b.closest(CARD_SEL)) return false; // no los pines relacionados de debajo
+  function isSaveButton(b, insideCard) {
+    if (!insideCard && b.closest(CARD_SEL)) return false; // no los pines relacionados de debajo
     var label = ((b.getAttribute('aria-label') || '') + ' ' + (b.textContent || '')).trim().toLowerCase();
     var tid = (b.getAttribute('data-test-id') || '').toLowerCase();
     return /^(guardar|save)\b/.test(label) || /(^|-)save(button|-button)?$/.test(tid) || tid === 'savebutton';
@@ -554,6 +569,11 @@
     }
   }
   function savePin(card) {
+    // Si la propia tarjeta tiene botón Guardar, se usa directamente (más rápido).
+    var own = card.querySelectorAll('button,[role="button"]');
+    for (var i = 0; i < own.length; i++) {
+      if (isSaveButton(own[i], true)) { own[i].click(); return; }
+    }
     var a = pinLink(card);
     if (!a) return;
     var path = new URL(a.getAttribute('href'), location.href).pathname;
@@ -616,6 +636,47 @@
     showMenu(e.clientX, e.clientY, card);
   });
 
+  /* ---------- 3b. Descargas ---------- */
+
+  /*
+   * El WebView no descarga nada por sí mismo. Las descargas de Pinterest
+   * ("Descargar imagen") se pasan a la app, que guarda la imagen en la galería.
+   */
+  function handleDownload(href) {
+    if (!href) return false;
+    if (/^https:\/\/[^/]*pinimg\.com\//i.test(href)) {
+      try { window.CleanerBridge.download(href); } catch (e) { }
+      return true;
+    }
+    if (/^(blob:|data:image\/)/i.test(href)) {
+      fetch(href).then(function (r) { return r.blob(); }).then(function (blob) {
+        var fr = new FileReader();
+        fr.onload = function () {
+          try { window.CleanerBridge.saveDataUrl(String(fr.result)); } catch (e) { }
+        };
+        fr.readAsDataURL(blob);
+      }).catch(function () { });
+      return true;
+    }
+    return false;
+  }
+  function isDownloadLink(a) {
+    return a && a.tagName === 'A' && (a.hasAttribute('download') || /^blob:/i.test(a.href || ''));
+  }
+  // Clics reales en enlaces de descarga…
+  document.addEventListener('click', function (e) {
+    var a = e.target && e.target.closest && e.target.closest('a');
+    if (isDownloadLink(a) && handleDownload(a.href)) { e.preventDefault(); e.stopPropagation(); }
+  }, true);
+  // …y los que la web hace por código con un enlace fuera de la página.
+  if (window.HTMLAnchorElement) {
+    var origAnchorClick = HTMLAnchorElement.prototype.click;
+    HTMLAnchorElement.prototype.click = function () {
+      if (isDownloadLink(this) && handleDownload(this.href)) return;
+      return origAnchorClick.apply(this, arguments);
+    };
+  }
+
   /* ---------- 4. Color de las barras del sistema ---------- */
 
   // Busca el color de fondo real de lo que hay en lo alto de la pantalla para
@@ -633,44 +694,14 @@
     if (b && b !== 'transparent' && !/,\s*0\)$/.test(b)) return b;
     return getComputedStyle(document.documentElement).backgroundColor;
   }
-  function lum(css) {
-    var m = /rgba?\(\s*(\d+)[ ,]+(\d+)[ ,]+(\d+)(?:[ ,/]+([\d.]+))?/.exec(css || '');
-    if (!m || (m[4] !== undefined && +m[4] < 0.5)) return null;
-    return (0.2126 * m[1] + 0.7152 * m[2] + 0.0722 * m[3]) / 255;
-  }
-
-  // ¿Sigue clara la página? (Los colores calculados no cambian con la inversión.)
-  function checkDark() {
-    if (!wantDark) return;
-    var l = lum(bgAt(Math.round(window.innerWidth / 2), 2));
-    setInvert(l === null || l > 0.5);
-  }
-
-  function invertCss(c) {
-    var m = /rgba?\(\s*(\d+)[ ,]+(\d+)[ ,]+(\d+)/.exec(c);
-    return m ? 'rgb(' + (255 - m[1]) + ', ' + (255 - m[2]) + ', ' + (255 - m[3]) + ')' : c;
-  }
-
   function reportTheme() {
     themeTimer = null;
     try {
-      checkDark();
       var c = bgAt(Math.round(window.innerWidth / 2), 2);
-      // Lo que se ve está invertido: las barras deben tener ese color.
-      if (c && invertOn) c = invertCss(c);
       if (c && c !== lastTheme) { lastTheme = c; window.CleanerBridge && window.CleanerBridge.theme(c); }
     } catch (e) { }
   }
-  // Los primeros segundos se mira a menudo, para quitar la inversión en cuanto
-  // Pinterest pase a oscuro.
-  if (wantDark) {
-    var darkChecks = 0;
-    var darkTimer = setInterval(function () {
-      if (document.body) reportTheme();
-      if (++darkChecks > 100) clearInterval(darkTimer);
-    }, 150);
-  }
-  function scheduleTheme() { if (!themeTimer) themeTimer = setTimeout(reportTheme, 250); }
+  function scheduleTheme() { if (!themeTimer) themeTimer = setTimeout(reportTheme, 500); }
   window.addEventListener('scroll', scheduleTheme, { passive: true });
   if (window.matchMedia) {
     var mq = window.matchMedia('(prefers-color-scheme: dark)');

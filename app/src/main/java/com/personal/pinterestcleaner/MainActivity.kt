@@ -34,6 +34,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.webkit.ScriptHandler
+import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import org.json.JSONArray
@@ -55,6 +56,7 @@ class MainActivity : Activity() {
     private var splashShownAt = 0L
     private var pageColor = Color.WHITE
     private var pinsReady = false
+    private var forceDark = false
     @Volatile private var removedFromData = 0
     @Volatile private var hiddenOnPage = 0
     private val prefs by lazy { getSharedPreferences("cleanterest", MODE_PRIVATE) }
@@ -68,7 +70,7 @@ class MainActivity : Activity() {
         applySystemBarInsets(root)
         setContentView(root)
         // Hasta que cargue la página: el color de fondo del modo del sistema.
-        applyBarColor(if (isNightMode()) DARK_BG else Color.WHITE)
+        applyBarColor(if (isNightMode()) FORCE_DARK_BG else Color.WHITE)
 
         configureWebView()
         installScript()
@@ -199,6 +201,15 @@ class MainActivity : Activity() {
     @SuppressLint("SetJavaScriptEnabled")
     private fun configureWebView() {
         applyCommonSettings(web)
+        // Modo oscuro estable: lo pone el motor del WebView desde el primer pintado.
+        forceDark = isNightMode() && WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
+            WebSettingsCompat.setAlgorithmicDarkeningAllowed(web.settings, forceDark)
+        }
+        // Descargas de Pinterest ("Descargar imagen"): las guarda la app en la galería.
+        web.setDownloadListener { url, _, _, _, _ ->
+            if (url.startsWith("https://")) downloadOriginal(url)
+        }
         CookieManager.getInstance().setAcceptCookie(true)
         web.addJavascriptInterface(Bridge(), "CleanerBridge")
         // La pulsación larga es para Pinterest (menú del pin), no para el menú
@@ -334,6 +345,7 @@ class MainActivity : Activity() {
             .put("hideAds", prefs.getBoolean(KEY_HIDE_ADS, true))
             .put("keywords", JSONArray(keywords()))
             .put("diag", prefs.getBoolean(KEY_DIAG, false))
+            .put("forceDark", forceDark)
         script = assets.open("cleaner.js").bufferedReader().use { it.readText() }
             .replace("__CONFIG__", config.toString())
         scriptHandler?.remove()
@@ -453,8 +465,15 @@ class MainActivity : Activity() {
         }
         toast("Descargando a máxima resolución…")
         Thread {
-            val best = imageCandidates(uri).firstOrNull { exists(it) } ?: url
-            runOnUiThread { enqueueDownload(best) }
+            var saved: String? = null
+            for (candidate in imageCandidates(uri) + url) {
+                val img = fetchImage(candidate) ?: continue
+                saved = saveToGallery(img.first, img.second, Uri.parse(candidate).lastPathSegment ?: "imagen")
+                break
+            }
+            runOnUiThread {
+                toast(if (saved != null) "Imagen guardada en la galería (Imágenes/Cleanterest)" else "No se ha podido descargar la imagen")
+            }
         }.start()
     }
 
@@ -470,28 +489,66 @@ class MainActivity : Activity() {
             listOf("1200x", "736x", "564x").map { "$host$it/$rest" }
     }
 
-    private fun exists(url: String): Boolean = try {
+    /** Descarga una imagen; devuelve (bytes, tipo) o null si no existe o no es una imagen. */
+    private fun fetchImage(url: String): Pair<ByteArray, String>? = try {
         val c = java.net.URL(url).openConnection() as java.net.HttpURLConnection
-        c.requestMethod = "HEAD"
-        c.connectTimeout = 5000
-        c.readTimeout = 5000
-        val ok = c.responseCode == 200
+        c.connectTimeout = 8000
+        c.readTimeout = 20000
+        c.setRequestProperty("User-Agent", web.settings.userAgentString)
+        c.setRequestProperty("Referer", "https://www.pinterest.com/")
+        val type = c.contentType ?: ""
+        val result = if (c.responseCode == 200 && type.startsWith("image/")) {
+            c.inputStream.use { it.readBytes() } to type.substringBefore(';')
+        } else null
         c.disconnect()
-        ok
-    } catch (_: Exception) { false }
+        result
+    } catch (_: Exception) { null }
 
-    private fun enqueueDownload(url: String) {
-        val name = "cleanterest_" + Uri.parse(url).lastPathSegment
-        val req = android.app.DownloadManager.Request(Uri.parse(url))
-            .setTitle(name)
-            .setDescription("Imagen de Pinterest")
-            .setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-            .setDestinationInExternalPublicDir(android.os.Environment.DIRECTORY_PICTURES, "Cleanterest/$name")
-        try {
-            getSystemService(android.app.DownloadManager::class.java).enqueue(req)
-        } catch (_: Exception) {
-            toast("No se ha podido descargar la imagen")
+    /** Guarda la imagen en Imágenes/Cleanterest para que aparezca en la galería. */
+    private fun saveToGallery(bytes: ByteArray, mime: String, baseName: String): String? = try {
+        val ext = when (mime) { "image/png" -> "png"; "image/webp" -> "webp"; "image/gif" -> "gif"; else -> "jpg" }
+        val name = "cleanterest_" + baseName.substringBeforeLast('.') + "." + ext
+        if (Build.VERSION.SDK_INT >= 29) {
+            val values = android.content.ContentValues().apply {
+                put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, name)
+                put(android.provider.MediaStore.Images.Media.MIME_TYPE, mime)
+                put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Cleanterest")
+                put(android.provider.MediaStore.Images.Media.IS_PENDING, 1)
+            }
+            val resolver = contentResolver
+            val item = resolver.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)!!
+            resolver.openOutputStream(item)!!.use { it.write(bytes) }
+            values.clear()
+            values.put(android.provider.MediaStore.Images.Media.IS_PENDING, 0)
+            resolver.update(item, values, null, null)
+        } else {
+            @Suppress("DEPRECATION")
+            val dir = java.io.File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_PICTURES), "Cleanterest")
+            dir.mkdirs()
+            val file = java.io.File(dir, name)
+            file.writeBytes(bytes)
+            android.media.MediaScannerConnection.scanFile(this, arrayOf(file.absolutePath), arrayOf(mime), null)
         }
+        name
+    } catch (_: Exception) { null }
+
+    /** Imágenes que la web genera en memoria (blob:/data:) y pasa ya descargadas. */
+    private fun saveDataUrl(dataUrl: String) {
+        val m = Regex("^data:(image/[a-zA-Z0-9.+-]+);base64,(.*)$", RegexOption.DOT_MATCHES_ALL).find(dataUrl)
+        if (m == null) { toast("No se ha podido guardar la imagen"); return }
+        if (Build.VERSION.SDK_INT < 29 &&
+            checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(android.Manifest.permission.WRITE_EXTERNAL_STORAGE), REQUEST_STORAGE)
+            toast("Permite el acceso y vuelve a descargar")
+            return
+        }
+        val (mime, b64) = m.destructured
+        Thread {
+            val bytes = try { android.util.Base64.decode(b64, android.util.Base64.DEFAULT) } catch (_: Exception) { null }
+            val saved = bytes?.let { saveToGallery(it, mime, "imagen_" + System.currentTimeMillis()) }
+            runOnUiThread { toast(if (saved != null) "Imagen guardada en la galería (Imágenes/Cleanterest)" else "No se ha podido guardar la imagen") }
+        }.start()
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
@@ -524,6 +581,11 @@ class MainActivity : Activity() {
         }
 
         @JavascriptInterface
+        fun saveDataUrl(dataUrl: String) {
+            runOnUiThread { this@MainActivity.saveDataUrl(dataUrl) }
+        }
+
+        @JavascriptInterface
         fun share(url: String) {
             if (!url.startsWith("https://")) return
             runOnUiThread {
@@ -539,7 +601,9 @@ class MainActivity : Activity() {
 
         @JavascriptInterface
         fun theme(css: String) {
-            val color = parseCssColor(css) ?: return
+            var color = parseCssColor(css) ?: return
+            // El motor oscurece lo claro (blanco -> rgb(18,18,18)); las barras, igual.
+            if (forceDark && Color.luminance(color) > 0.5f) color = FORCE_DARK_BG
             runOnUiThread {
                 applyBarColor(color)
             }
@@ -628,6 +692,7 @@ class MainActivity : Activity() {
         const val ACTION_SETTINGS = "com.personal.pinterestcleaner.SETTINGS"
         private val DARK_BG = Color.rgb(17, 17, 17)
         private val SPLASH_BG = Color.rgb(0xE6, 0x00, 0x5C)
+        private val FORCE_DARK_BG = Color.rgb(18, 18, 18)
         private const val SPLASH_MIN_MS = 1000L
         private const val SPLASH_MAX_MS = 6000L
         private const val KEY_HIDE_ADS = "hideAds"
