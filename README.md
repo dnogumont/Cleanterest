@@ -14,6 +14,9 @@ No necesita permisos especiales (solo Internet), no modifica la app oficial de P
 - Filtro de palabras: oculta los pines cuyo título o descripción contenga las palabras que elijas.
 - Bloquea los rastreadores publicitarios (Google Ads y la etiqueta de conversión de Pinterest).
 - Ignora los avisos de «Abrir en la app».
+- Quita el carrusel publicitario de la pantalla de Buscar.
+- Mantén pulsado un pin: Guardar (abre el pin y pulsa Guardar), Descargar a máxima resolución (en Imágenes/Cleanterest) y Compartir.
+- Modo oscuro sin fogonazos: si Pinterest tarda en ponerse oscuro, la app oscurece la página mientras tanto.
 - Ajustes (quitar publicidad y palabras bloqueadas): mantén pulsado el icono de la app y elige «Ajustes».
 - Barras del sistema del mismo color que la página y modo oscuro automático, como la app oficial.
 

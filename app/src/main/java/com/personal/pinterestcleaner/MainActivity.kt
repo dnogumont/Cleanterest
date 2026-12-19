@@ -55,7 +55,6 @@ class MainActivity : Activity() {
     private var splashShownAt = 0L
     private var pageColor = Color.WHITE
     private var pinsReady = false
-    private var themeReported = false
     @Volatile private var removedFromData = 0
     @Volatile private var hiddenOnPage = 0
     private val prefs by lazy { getSharedPreferences("cleanterest", MODE_PRIVATE) }
@@ -122,7 +121,6 @@ class MainActivity : Activity() {
     /** Recarga tapando la página con el logo, para que no se vea el paso de claro a oscuro. */
     private fun reloadBehindSplash() {
         pinsReady = false
-        themeReported = false
         if (splash == null) showSplash()
         web.reload()
     }
@@ -131,19 +129,15 @@ class MainActivity : Activity() {
         if (pinsReady) return
         pinsReady = true
         hideSplash()
-        // Si Pinterest no llega a ponerse en el modo del móvil, quitar el logo igualmente.
-        splash?.postDelayed({ hideSplash(force = true) }, 2500)
     }
 
     /**
-     * Quita el logo cuando hay pines con imagen y Pinterest ya está en el mismo
-     * modo (claro/oscuro) que el móvil: así no hay fogonazo blanco. Mínimo 1 s.
+     * Quita el logo cuando ya hay pines con imagen (mínimo 1 s). El modo oscuro
+     * lo garantiza el script desde el primer instante, así que no hay que esperarlo.
      */
     private fun hideSplash(force: Boolean = false) {
         val view = splash ?: return
-        val pageIsDark = Color.luminance(pageColor) < 0.5f
-        val themeOk = themeReported && pageIsDark == isNightMode()
-        if (!force && !(pinsReady && themeOk)) return
+        if (!force && !pinsReady) return
         val wait = SPLASH_MIN_MS - (SystemClock.uptimeMillis() - splashShownAt)
         if (wait > 0) { view.postDelayed({ hideSplash(force) }, wait); return }
         splash = null
@@ -436,6 +430,82 @@ class MainActivity : Activity() {
         }
     }
 
+    /* ---------- Descargar a máxima resolución ---------- */
+
+    private var pendingDownload: String? = null
+
+    /**
+     * Pinterest guarda cada imagen en varios tamaños (236x, 736x, originals...).
+     * Se pide la original y, si no existe, el tamaño más grande disponible.
+     */
+    private fun downloadOriginal(url: String) {
+        val uri = Uri.parse(url)
+        if (uri.scheme != "https" || uri.host?.endsWith("pinimg.com") != true) {
+            toast("No se ha encontrado la imagen de este pin")
+            return
+        }
+        if (Build.VERSION.SDK_INT < 29 &&
+            checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingDownload = url
+            requestPermissions(arrayOf(android.Manifest.permission.WRITE_EXTERNAL_STORAGE), REQUEST_STORAGE)
+            return
+        }
+        toast("Descargando a máxima resolución…")
+        Thread {
+            val best = imageCandidates(uri).firstOrNull { exists(it) } ?: url
+            runOnUiThread { enqueueDownload(best) }
+        }.start()
+    }
+
+    private fun imageCandidates(uri: Uri): List<String> {
+        val segs = uri.pathSegments
+        if (segs.size < 2) return listOf(uri.toString())
+        val rest = segs.drop(1).joinToString("/")
+        val base = rest.substringBeforeLast('.')
+        val ext = rest.substringAfterLast('.', "jpg")
+        val exts = listOf(ext, "jpg", "png", "webp", "gif").distinct()
+        val host = "https://${uri.host}/"
+        return exts.map { "${host}originals/$base.$it" } +
+            listOf("1200x", "736x", "564x").map { "$host$it/$rest" }
+    }
+
+    private fun exists(url: String): Boolean = try {
+        val c = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+        c.requestMethod = "HEAD"
+        c.connectTimeout = 5000
+        c.readTimeout = 5000
+        val ok = c.responseCode == 200
+        c.disconnect()
+        ok
+    } catch (_: Exception) { false }
+
+    private fun enqueueDownload(url: String) {
+        val name = "cleanterest_" + Uri.parse(url).lastPathSegment
+        val req = android.app.DownloadManager.Request(Uri.parse(url))
+            .setTitle(name)
+            .setDescription("Imagen de Pinterest")
+            .setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+            .setDestinationInExternalPublicDir(android.os.Environment.DIRECTORY_PICTURES, "Cleanterest/$name")
+        try {
+            getSystemService(android.app.DownloadManager::class.java).enqueue(req)
+        } catch (_: Exception) {
+            toast("No se ha podido descargar la imagen")
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQUEST_STORAGE) {
+            val url = pendingDownload
+            pendingDownload = null
+            if (url != null && grantResults.firstOrNull() == android.content.pm.PackageManager.PERMISSION_GRANTED) downloadOriginal(url)
+        }
+    }
+
+    private fun toast(msg: String) =
+        android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_SHORT).show()
+
     private inner class Bridge {
         @JavascriptInterface
         fun report(fromData: Int, onPage: Int) {
@@ -446,6 +516,11 @@ class MainActivity : Activity() {
         @JavascriptInterface
         fun haptic() {
             runOnUiThread { web.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS) }
+        }
+
+        @JavascriptInterface
+        fun download(url: String) {
+            runOnUiThread { downloadOriginal(url) }
         }
 
         @JavascriptInterface
@@ -466,9 +541,7 @@ class MainActivity : Activity() {
         fun theme(css: String) {
             val color = parseCssColor(css) ?: return
             runOnUiThread {
-                themeReported = true
                 applyBarColor(color)
-                hideSplash()
             }
         }
     }
@@ -551,6 +624,7 @@ class MainActivity : Activity() {
     companion object {
         private const val HOME = "https://www.pinterest.es/"
         private const val REQUEST_FILE = 41
+        private const val REQUEST_STORAGE = 42
         const val ACTION_SETTINGS = "com.personal.pinterestcleaner.SETTINGS"
         private val DARK_BG = Color.rgb(17, 17, 17)
         private val SPLASH_BG = Color.rgb(0xE6, 0x00, 0x5C)

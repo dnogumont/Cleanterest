@@ -15,6 +15,48 @@
   if (window.__cleanterest || window.top !== window) return;
 
   var CONFIG = __CONFIG__;
+
+  /* ---------- 0. Modo oscuro desde el primer instante ---------- */
+
+  /*
+   * Pinterest web dibuja primero la página en claro y tarda varios segundos en
+   * pasar a oscuro. Si el móvil está en modo oscuro, mientras la página siga
+   * clara se invierten sus colores (las fotos se dejan como están), y en cuanto
+   * Pinterest pasa a oscuro de verdad se quita la inversión. Sin fogonazo.
+   */
+  var wantDark = !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+  var invertOn = false;
+  var darkStyle = null;
+  var DARK_CSS =
+    'html.clt-invert{filter:invert(1) hue-rotate(180deg);background:#fff}' +
+    'html.clt-invert img,html.clt-invert video,html.clt-invert canvas,html.clt-invert iframe,' +
+    'html.clt-invert [style*="background-image"]{filter:invert(1) hue-rotate(180deg)}';
+
+  // El estilo se (re)crea si hace falta: al inicio la página aún puede no existir.
+  function ensureDarkStyle() {
+    var root = document.documentElement;
+    if (!root) return false;
+    if (!darkStyle) { darkStyle = document.createElement('style'); darkStyle.textContent = DARK_CSS; }
+    if (!darkStyle.isConnected) (document.head || root).appendChild(darkStyle);
+    return true;
+  }
+  function setInvert(on) {
+    if (!document.documentElement) return;
+    if (on) ensureDarkStyle();
+    if (on === invertOn) return;
+    invertOn = on;
+    document.documentElement.classList.toggle('clt-invert', on);
+    if (typeof scheduleTheme === 'function') scheduleTheme();
+  }
+  if (wantDark) {
+    if (document.documentElement) setInvert(true); // la página en blanco inicial ya se ve oscura
+    else {
+      var waitRoot = new MutationObserver(function () {
+        if (document.documentElement) { waitRoot.disconnect(); setInvert(true); }
+      });
+      waitRoot.observe(document, { childList: true });
+    }
+  }
   var hideAds = CONFIG.hideAds !== false;
   var keywords = (CONFIG.keywords || [])
     .map(function (k) { return String(k).toLowerCase().trim(); })
@@ -385,6 +427,8 @@
     var cards = new Set();
     for (var i = 0; i < roots.length; i++) collectCards(roots[i], cards);
     cards.forEach(scanCard);
+    hideSearchCarousel();
+    tryAutoSave();
     checkReady();
     scheduleTheme();
   }
@@ -407,35 +451,118 @@
   });
   observer.observe(document.documentElement || document, { childList: true, subtree: true });
 
+  /* ---------- 2b. Carrusel de la pantalla de búsqueda ---------- */
+
+  // En Buscar (sin nada buscado), Pinterest pone arriba un carrusel grande que
+  // suele ser publicidad (p. ej. de tiendas). Se quita entero.
+  var HERO_SEL = '[aria-roledescription="carousel" i],[data-test-id*="carousel" i],[data-test-id*="hero" i]';
+  function onSearchLanding() {
+    return /^\/(search|ideas|today|explore)(\/|$)/.test(location.pathname) && !/[?&]q=/.test(location.search);
+  }
+  function heroContainer(el) {
+    var vw = window.innerWidth, vh = window.innerHeight, best = null;
+    for (var i = 0; el && el !== document.body && el !== document.documentElement && i < 15; i++, el = el.parentElement) {
+      if (el.closest(CARD_SEL)) return null;
+      if (el.querySelector('input,textarea')) break; // nunca la barra de búsqueda
+      var r = el.getBoundingClientRect();
+      if (r.width >= vw * 0.9 && r.height >= vh * 0.3 && r.height <= vh * 0.8 && r.top < vh * 0.35) best = el;
+      else if (best) break;
+    }
+    if (!best || !best.querySelector('img') || best.querySelectorAll('img').length > 20) return null;
+    return best;
+  }
+  function hideSearchCarousel() {
+    if (!hideAds || !onSearchLanding() || !document.body) return;
+    var cands = Array.prototype.slice.call(document.querySelectorAll(HERO_SEL));
+    var probe = document.elementFromPoint(window.innerWidth / 2, Math.min(window.innerHeight * 0.3, 320));
+    if (probe) cands.push(probe);
+    cands.forEach(function (c) {
+      var hero = heroContainer(c);
+      if (hero && !hero.__cltHidden) {
+        hero.__cltHidden = true;
+        hero.style.setProperty('display', 'none', 'important');
+        domHidden++;
+        scheduleReport();
+      }
+    });
+  }
+  // Pinterest cambia de pantalla sin recargar: avisarse de los cambios de URL.
+  ['pushState', 'replaceState'].forEach(function (fn) {
+    var orig = history[fn];
+    history[fn] = function () {
+      var r = orig.apply(this, arguments);
+      setTimeout(hideSearchCarousel, 50);
+      return r;
+    };
+  });
+  window.addEventListener('popstate', function () { setTimeout(hideSearchCarousel, 50); });
+
   /* ---------- 3. Mantener pulsado un pin ---------- */
 
   // Sin el menú nativo del navegador (copiar, guardar imagen...) sobre los pines.
   function addStyle() {
     var st = document.createElement('style');
     st.textContent = CARD_SEL + ' img,' + CARD_SEL + ' a{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}' +
-      '#clt-menu{position:fixed;z-index:2147483647;display:flex;gap:10px;transform:translate(-50%,-110%);animation:clt-pop .12s ease-out}' +
-      '#clt-menu button{width:52px;height:52px;border-radius:50%;border:0;background:#fff;color:#111;font:600 11px sans-serif;' +
-      'box-shadow:0 4px 14px rgba(0,0,0,.35);display:flex;align-items:center;justify-content:center}' +
-      '#clt-menu button svg{width:24px;height:24px}' +
-      '@keyframes clt-pop{from{opacity:0;transform:translate(-50%,-90%) scale(.8)}}';
+      '#clt-menu{position:fixed;inset:0;z-index:2147483647;pointer-events:none}' +
+      '#clt-menu button{position:fixed;pointer-events:auto;width:56px;height:56px;margin:-28px 0 0 -28px;border-radius:50%;border:0;' +
+      'background:#fff;color:#111;box-shadow:0 4px 14px rgba(0,0,0,.35);display:flex;align-items:center;justify-content:center;' +
+      'animation:clt-pop .14s ease-out}' +
+      '#clt-menu button:active{background:#E6005C;color:#fff}' +
+      '#clt-menu button svg{width:26px;height:26px}' +
+      '@keyframes clt-pop{from{opacity:0;transform:scale(.6)}}';
     (document.head || document.documentElement).appendChild(st);
   }
   if (document.head || document.documentElement) addStyle();
   else document.addEventListener('DOMContentLoaded', addStyle);
 
+  function pinLink(card) {
+    return card.querySelector('a[href*="/pin/"]');
+  }
+
   function pinUrl(card) {
-    var a = card.querySelector('a[href*="/pin/"]');
+    var a = pinLink(card);
     return a ? new URL(a.getAttribute('href'), location.href).href : null;
   }
 
-  // El botón "•••" del pin: abre el menú de Pinterest con sus acciones reales.
-  function overflowButton(card) {
-    var list = card.querySelectorAll('button,[role="button"]');
+  // La URL de imagen más grande que tenga la tarjeta (la app pedirá luego el original).
+  function pinImage(card) {
+    var img = card.querySelector('img[srcset],img[src*="pinimg.com"],img');
+    if (!img) return null;
+    var best = img.currentSrc || img.src, bestW = 0;
+    (img.getAttribute('srcset') || '').split(',').forEach(function (part) {
+      var bits = part.trim().split(/\s+/), w = parseFloat(bits[1]) || 0;
+      if (bits[0] && w >= bestW) { bestW = w; best = bits[0]; }
+    });
+    return best ? new URL(best, location.href).href : null;
+  }
+
+  /* Guardar: se abre el pin y se pulsa su botón "Guardar", como haría el usuario. */
+  var autoSave = null; // { path, until }
+  function isSaveButton(b) {
+    if (b.closest(CARD_SEL)) return false; // no los pines relacionados de debajo
+    var label = ((b.getAttribute('aria-label') || '') + ' ' + (b.textContent || '')).trim().toLowerCase();
+    var tid = (b.getAttribute('data-test-id') || '').toLowerCase();
+    return /^(guardar|save)\b/.test(label) || /(^|-)save(button|-button)?$/.test(tid) || tid === 'savebutton';
+  }
+  function tryAutoSave() {
+    if (!autoSave) return;
+    if (Date.now() > autoSave.until) { autoSave = null; return; }
+    if (location.pathname.indexOf(autoSave.path) !== 0) return;
+    var list = document.querySelectorAll('button,[role="button"]');
     for (var i = 0; i < list.length; i++) {
-      var l = (list[i].getAttribute('aria-label') || '') + ' ' + (list[i].getAttribute('data-test-id') || '');
-      if (/m[aá]s|more|opciones|options|overflow|ellipsis/i.test(l)) return list[i];
+      if (isSaveButton(list[i])) { autoSave = null; list[i].click(); return; }
     }
-    return null;
+  }
+  function savePin(card) {
+    var a = pinLink(card);
+    if (!a) return;
+    var path = new URL(a.getAttribute('href'), location.href).pathname;
+    autoSave = { path: path, until: Date.now() + 10000 };
+    a.click(); // navegación interna de Pinterest, sin recargar
+    var tries = 0, t = setInterval(function () {
+      tryAutoSave();
+      if (!autoSave || ++tries > 50) clearInterval(t);
+    }, 200);
   }
 
   function closeMenu() {
@@ -443,25 +570,33 @@
     if (m) m.remove();
   }
 
+  var ICON_SAVE = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M15.5 2.5l6 6-2 1.2-1.4-1.4-3.9 3.9.6 4.6-1.5 1.5-3.7-3.7L4 20.2 3 21l.8-1 5.6-5.6-3.7-3.7 1.5-1.5 4.6.6 3.9-3.9-1.4-1.4z"/></svg>';
+  var ICON_DOWNLOAD = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M10.5 3h3v9.2l3.4-3.4 2.1 2.1-7 7-7-7 2.1-2.1 3.4 3.4zM4 19h16v3H4z"/></svg>';
   var ICON_SHARE = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2l5 5h-3.5v8h-3V7H7zM4 13h3v6h10v-6h3v9H4z"/></svg>';
-  var ICON_OPEN = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M14 3h7v7h-3V8.1l-6.9 6.9-2.1-2.1L15.9 6H14zM5 5h6v3H8v8h8v-3h3v6H5z"/></svg>';
 
-  function showMenu(x, y, url) {
+  // Botones flotantes en arco sobre el dedo.
+  function showMenu(x, y, card) {
     closeMenu();
+    var url = pinUrl(card), image = pinImage(card);
     var m = document.createElement('div');
     m.id = 'clt-menu';
-    m.style.left = Math.min(Math.max(x, 70), window.innerWidth - 70) + 'px';
-    m.style.top = Math.max(y, 120) + 'px';
-    function btn(svg, label, fn) {
+    var cx = Math.min(Math.max(x, 90), window.innerWidth - 90);
+    var cy = Math.max(y, 150);
+    var spots = [[-72, -40], [0, -82], [72, -40]];
+    var items = [
+      [ICON_SAVE, 'Guardar', function () { savePin(card); }],
+      [ICON_DOWNLOAD, 'Descargar', function () { try { window.CleanerBridge.download(image || ''); } catch (e) { } }],
+      [ICON_SHARE, 'Compartir', function () { try { window.CleanerBridge.share(url || ''); } catch (e) { } }]
+    ];
+    items.forEach(function (it, i) {
       var b = document.createElement('button');
-      b.innerHTML = svg; b.setAttribute('aria-label', label);
-      b.addEventListener('click', function (e) { e.preventDefault(); e.stopPropagation(); closeMenu(); fn(); });
+      b.innerHTML = it[0];
+      b.setAttribute('aria-label', it[1]);
+      b.style.left = (cx + spots[i][0]) + 'px';
+      b.style.top = (cy + spots[i][1]) + 'px';
+      b.addEventListener('click', function (e) { e.preventDefault(); e.stopPropagation(); closeMenu(); it[2](); });
       m.appendChild(b);
-    }
-    btn(ICON_SHARE, 'Compartir', function () {
-      try { window.CleanerBridge.share(url); } catch (e) { }
     });
-    btn(ICON_OPEN, 'Abrir', function () { location.href = url; });
     document.body.appendChild(m);
     setTimeout(function () {
       document.addEventListener('touchstart', function off(e) {
@@ -471,17 +606,14 @@
   }
 
   // En fase final (window, burbuja): si Pinterest ya ha atendido la pulsación
-  // larga, no se hace nada; si no, se abre su menú del pin o el nuestro.
+  // larga, no se hace nada; si no, se abre el menú flotante.
   window.addEventListener('contextmenu', function (e) {
     if (e.defaultPrevented) return;
     var card = e.target && e.target.closest && e.target.closest(CARD_SEL);
     if (!card) return;
     e.preventDefault();
     try { window.CleanerBridge.haptic(); } catch (err) { }
-    var more = overflowButton(card);
-    if (more) { more.click(); return; }
-    var url = pinUrl(card);
-    if (url) showMenu(e.clientX, e.clientY, url);
+    showMenu(e.clientX, e.clientY, card);
   });
 
   /* ---------- 4. Color de las barras del sistema ---------- */
@@ -501,12 +633,42 @@
     if (b && b !== 'transparent' && !/,\s*0\)$/.test(b)) return b;
     return getComputedStyle(document.documentElement).backgroundColor;
   }
+  function lum(css) {
+    var m = /rgba?\(\s*(\d+)[ ,]+(\d+)[ ,]+(\d+)(?:[ ,/]+([\d.]+))?/.exec(css || '');
+    if (!m || (m[4] !== undefined && +m[4] < 0.5)) return null;
+    return (0.2126 * m[1] + 0.7152 * m[2] + 0.0722 * m[3]) / 255;
+  }
+
+  // ¿Sigue clara la página? (Los colores calculados no cambian con la inversión.)
+  function checkDark() {
+    if (!wantDark) return;
+    var l = lum(bgAt(Math.round(window.innerWidth / 2), 2));
+    setInvert(l === null || l > 0.5);
+  }
+
+  function invertCss(c) {
+    var m = /rgba?\(\s*(\d+)[ ,]+(\d+)[ ,]+(\d+)/.exec(c);
+    return m ? 'rgb(' + (255 - m[1]) + ', ' + (255 - m[2]) + ', ' + (255 - m[3]) + ')' : c;
+  }
+
   function reportTheme() {
     themeTimer = null;
     try {
+      checkDark();
       var c = bgAt(Math.round(window.innerWidth / 2), 2);
+      // Lo que se ve está invertido: las barras deben tener ese color.
+      if (c && invertOn) c = invertCss(c);
       if (c && c !== lastTheme) { lastTheme = c; window.CleanerBridge && window.CleanerBridge.theme(c); }
     } catch (e) { }
+  }
+  // Los primeros segundos se mira a menudo, para quitar la inversión en cuanto
+  // Pinterest pase a oscuro.
+  if (wantDark) {
+    var darkChecks = 0;
+    var darkTimer = setInterval(function () {
+      if (document.body) reportTheme();
+      if (++darkChecks > 100) clearInterval(darkTimer);
+    }, 150);
   }
   function scheduleTheme() { if (!themeTimer) themeTimer = setTimeout(reportTheme, 250); }
   window.addEventListener('scroll', scheduleTheme, { passive: true });
@@ -520,6 +682,7 @@
     for (var i = 0; i < scripts.length; i++) cleanDataScript(scripts[i]);
     var cards = document.querySelectorAll(CARD_SEL);
     for (var j = 0; j < cards.length; j++) scanCard(cards[j]);
+    hideSearchCarousel();
     report();
     reportTheme();
     checkReady();
