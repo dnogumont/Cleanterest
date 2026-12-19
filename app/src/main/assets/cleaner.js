@@ -10,7 +10,9 @@
  */
 (function () {
   'use strict';
-  if (window.__cleanterest) return;
+  // Solo en la página principal: ni en iframes (inicio de sesión de Google,
+  // anuncios de terceros...) ni dos veces en la misma página.
+  if (window.__cleanterest || window.top !== window) return;
 
   var CONFIG = __CONFIG__;
   var hideAds = CONFIG.hideAds !== false;
@@ -120,7 +122,9 @@
   var origFetch = window.fetch;
   if (typeof origFetch === 'function') {
     window.fetch = function (input) {
-      var url = typeof input === 'string' ? input : (input && input.url) || '';
+      var url = typeof input === 'string' ? input
+        : (typeof URL !== 'undefined' && input instanceof URL) ? input.href
+        : (input && input.url) || '';
       var p = origFetch.apply(this, arguments);
       if (!isPinterestApi(url)) return p;
       return p.then(function (res) {
@@ -232,14 +236,12 @@
     return 1;
   }
 
-  function scan(root) {
-    if (!root || !root.querySelectorAll) return;
+  // Revisa una tarjeta de pin (lo único que puede ser un anuncio).
+  function scanCard(root) {
+    if (!root || !root.isConnected || root.__cltHidden) return;
     var n = 0, i, list;
-    if (root.tagName === 'SCRIPT') { cleanDataScript(root); return; }
-    list = root.querySelectorAll('script[type*="json"]');
-    for (i = 0; i < list.length; i++) cleanDataScript(list[i]);
-
     if (hideAds) {
+      if (root.matches(AD_SEL)) n += hideCard(root);
       list = root.querySelectorAll(AD_SEL);
       for (i = 0; i < list.length; i++) n += hideCard(list[i]);
       list = root.querySelectorAll('[aria-label]');
@@ -253,7 +255,7 @@
       }
     }
     if (keywords.length) {
-      list = root.querySelectorAll('[data-grid-item] img[alt]');
+      list = root.querySelectorAll('img[alt]');
       for (i = 0; i < list.length; i++) {
         var txt = (list[i].getAttribute('alt') || '').toLowerCase();
         if (txt && hasKeyword(txt)) n += hideCard(list[i]);
@@ -262,12 +264,33 @@
     if (n) { domHidden += n; scheduleReport(); }
   }
 
+  // Reúne las tarjetas afectadas por lo que ha añadido la web (sin repetir).
+  function collectCards(root, set) {
+    if (!root.isConnected) return;
+    var card = root.closest(CARD_SEL);
+    if (card) { set.add(card); return; }
+    var list = root.querySelectorAll(CARD_SEL);
+    for (var i = 0; i < list.length; i++) set.add(list[i]);
+  }
+
+  var readySent = false;
+  function checkReady() {
+    if (readySent) return;
+    if (document.querySelector(CARD_SEL + ' img')) {
+      readySent = true;
+      try { window.CleanerBridge && window.CleanerBridge.ready(); } catch (e) { }
+    }
+  }
+
   var pending = [];
   var scheduled = false;
   function flush() {
     scheduled = false;
     var roots = pending; pending = [];
-    for (var i = 0; i < roots.length; i++) if (roots[i].isConnected) scan(roots[i]);
+    var cards = new Set();
+    for (var i = 0; i < roots.length; i++) collectCards(roots[i], cards);
+    cards.forEach(scanCard);
+    checkReady();
     scheduleTheme();
   }
 
@@ -320,7 +343,15 @@
     if (mq.addEventListener) mq.addEventListener('change', scheduleTheme);
   }
 
-  function fullScan() { scan(document.documentElement); report(); reportTheme(); }
+  function fullScan() {
+    var scripts = document.querySelectorAll('script[type*="json"]');
+    for (var i = 0; i < scripts.length; i++) cleanDataScript(scripts[i]);
+    var cards = document.querySelectorAll(CARD_SEL);
+    for (var j = 0; j < cards.length; j++) scanCard(cards[j]);
+    report();
+    reportTheme();
+    checkReady();
+  }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', fullScan);
   else fullScan();
 })();

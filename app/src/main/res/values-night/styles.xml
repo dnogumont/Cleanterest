@@ -3,9 +3,13 @@
          oscura (prefers-color-scheme: dark), igual que la app oficial. -->
     <style name="AppTheme" parent="android:style/Theme.Material.NoActionBar">
         <item name="android:colorAccent">#E6005C</item>
-        <item name="android:windowBackground">@color/dark_bg</item>
-        <item name="android:statusBarColor">@color/dark_bg</item>
-        <item name="android:navigationBarColor">@color/dark_bg</item>
+        <!-- Rosa al arrancar: es el fondo del logo de la pantalla de carga. -->
+        <item name="android:windowBackground">@color/ic_launcher_background</item>
+        <!-- Android 12+: pantalla de inicio del sistema igual que la de la app. -->
+        <item name="android:windowSplashScreenBackground">@color/ic_launcher_background</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground</item>
+        <item name="android:statusBarColor">@color/ic_launcher_background</item>
+        <item name="android:navigationBarColor">@color/ic_launcher_background</item>
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:windowLightNavigationBar">false</item>
     </style>

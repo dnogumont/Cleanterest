@@ -12,12 +12,14 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Message
+import android.os.SystemClock
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.webkit.CookieManager
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.JavascriptInterface
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -28,6 +30,7 @@ import android.webkit.WebViewClient
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.webkit.ScriptHandler
@@ -48,6 +51,9 @@ class MainActivity : Activity() {
     private var script: String = ""
     private var fileCallback: ValueCallback<Array<Uri>>? = null
     private var popupDialog: Dialog? = null
+    private var splash: View? = null
+    private var splashShownAt = 0L
+    private var pageColor = Color.WHITE
     @Volatile private var removedFromData = 0
     @Volatile private var hiddenOnPage = 0
     private val prefs by lazy { getSharedPreferences("cleanterest", MODE_PRIVATE) }
@@ -56,7 +62,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
 
         root = FrameLayout(this)
-        web = WebView(this).apply { setBackgroundColor(Color.TRANSPARENT) }
+        web = WebView(this)
         root.addView(web, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         applySystemBarInsets(root)
         setContentView(root)
@@ -66,9 +72,48 @@ class MainActivity : Activity() {
         configureWebView()
         installScript()
 
-        if (savedInstanceState != null) web.restoreState(savedInstanceState)
-        else web.loadUrl(intent?.data?.takeIf { isPinterest(it) }?.toString() ?: HOME)
+        if (savedInstanceState != null) {
+            web.restoreState(savedInstanceState)
+        } else {
+            // Se empieza a cargar Pinterest ya, mientras se ve el logo.
+            web.loadUrl(intent?.data?.takeIf { isPinterest(it) }?.toString() ?: HOME)
+            showSplash()
+        }
         if (intent?.action == ACTION_SETTINGS) showSettings()
+    }
+
+    /* ---------- Pantalla de carga ---------- */
+
+    // Mismo fondo y mismo tamaño de logo que la pantalla de inicio del sistema
+    // (Android 12+), para que el paso de una a otra no se note.
+    private fun showSplash() {
+        val logo = ImageView(this).apply {
+            setImageResource(R.drawable.ic_launcher_foreground)
+            contentDescription = getString(R.string.app_name)
+        }
+        val view = FrameLayout(this).apply {
+            setBackgroundColor(SPLASH_BG)
+            isClickable = true // que no se pueda tocar la web por debajo
+            addView(logo, FrameLayout.LayoutParams(dp(288), dp(288), Gravity.CENTER))
+        }
+        addContentView(view, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        splash = view
+        splashShownAt = SystemClock.uptimeMillis()
+        setSystemBars(SPLASH_BG)
+        // Por si Pinterest tarda o no hay conexión: nunca más de 5 s.
+        view.postDelayed({ hideSplash() }, SPLASH_MAX_MS)
+    }
+
+    /** Oculta el logo cuando ya hay pines, pero no antes de 1 s. */
+    private fun hideSplash() {
+        val view = splash ?: return
+        val wait = SPLASH_MIN_MS - (SystemClock.uptimeMillis() - splashShownAt)
+        if (wait > 0) { view.postDelayed({ hideSplash() }, wait); return }
+        splash = null
+        setSystemBars(pageColor)
+        view.animate().alpha(0f).setDuration(250).withEndAction {
+            (view.parent as? ViewGroup)?.removeView(view)
+        }.start()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -85,10 +130,17 @@ class MainActivity : Activity() {
             android.content.res.Configuration.UI_MODE_NIGHT_YES
 
     /** Pinta las barras del sistema del mismo color que la página, como la app oficial. */
-    @Suppress("DEPRECATION")
     private fun applyBarColor(color: Int) {
+        pageColor = color
         root.setBackgroundColor(color)
+        // Fondo opaco del mismo color: el WebView no tiene que mezclar capas.
+        web.setBackgroundColor(color)
         window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(color))
+        if (splash == null) setSystemBars(color)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun setSystemBars(color: Int) {
         if (Build.VERSION.SDK_INT < 35) {
             window.statusBarColor = color
             window.navigationBarColor = color
@@ -145,9 +197,21 @@ class MainActivity : Activity() {
             }
 
             override fun onPageFinished(view: WebView, url: String?) {
-                // El script ignora la segunda inyección si ya está activo.
-                view.evaluateJavascript(script, null)
+                // Solo hace falta si el WebView no admite scripts al inicio de página.
+                if (scriptHandler == null) view.evaluateJavascript(script, null)
                 CookieManager.getInstance().flush()
+                // Si la página no tiene pines (p. ej. la de iniciar sesión), quitar el logo igual.
+                view.postDelayed({ hideSplash() }, 600)
+            }
+
+            // Si Android cierra el motor del WebView (falta de memoria), en lugar de
+            // quedarse en negro o cerrarse, la app se recarga sola.
+            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                if (view !== web) return false
+                root.removeView(web)
+                web.destroy()
+                recreate()
+                return true
             }
         }
         web.webChromeClient = object : WebChromeClient() {
@@ -212,8 +276,6 @@ class MainActivity : Activity() {
             loadWithOverviewMode = true
             useWideViewPort = true
             mediaPlaybackRequiresUserGesture = true
-            // Prepara también la parte del feed que aún no se ve: desplazamiento más fluido.
-            offscreenPreRaster = true
             cacheMode = android.webkit.WebSettings.LOAD_DEFAULT
             setSupportMultipleWindows(true)
             javaScriptCanOpenWindowsAutomatically = true
@@ -223,6 +285,8 @@ class MainActivity : Activity() {
                 .replace(Regex("Version/\\d+(\\.\\d+)* "), "")
         }
         CookieManager.getInstance().setAcceptThirdPartyCookies(view, true)
+        // Prioridad alta mientras la app está en pantalla; Android la puede liberar en segundo plano.
+        view.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true)
     }
 
     private fun closePopup() {
@@ -306,6 +370,11 @@ class MainActivity : Activity() {
         }
 
         @JavascriptInterface
+        fun ready() {
+            runOnUiThread { hideSplash() }
+        }
+
+        @JavascriptInterface
         fun theme(css: String) {
             val color = parseCssColor(css) ?: return
             runOnUiThread { applyBarColor(color) }
@@ -381,7 +450,7 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         closePopup()
         scriptHandler?.remove()
-        web.destroy()
+        if (web.parent != null) web.destroy()
         super.onDestroy()
     }
 
@@ -392,6 +461,9 @@ class MainActivity : Activity() {
         private const val REQUEST_FILE = 41
         const val ACTION_SETTINGS = "com.personal.pinterestcleaner.SETTINGS"
         private val DARK_BG = Color.rgb(17, 17, 17)
+        private val SPLASH_BG = Color.rgb(0xE6, 0x00, 0x5C)
+        private const val SPLASH_MIN_MS = 1000L
+        private const val SPLASH_MAX_MS = 5000L
         private const val KEY_HIDE_ADS = "hideAds"
         private const val KEY_KEYWORDS = "keywords"
         private val PINTEREST_HOST = Regex("(^|\\.)pinterest\\.[a-z]{2,3}(\\.[a-z]{2})?$")
