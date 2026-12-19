@@ -204,7 +204,8 @@
   }
 
   function isAdObject(o) {
-    if (adIdSet.size && typeof o.id === 'string' && adIdSet.has(o.id) && (o.images || o.image_signature || o.grid_title !== undefined || o.type === 'pin' || o.__typename === 'Pin')) return true;
+    if (adIdSet.size && ((typeof o.id === 'string' && adIdSet.has(o.id)) || (typeof o.entityId === 'string' && adIdSet.has(o.entityId))) &&
+      (o.images || o.image_signature || o.imageSignature || o.grid_title !== undefined || o.gridTitle !== undefined || o.type === 'pin' || o.__typename === 'Pin')) return true;
     if (o.is_promoted === true || o.isPromoted === true) return true;
     if (o.promoter && typeof o.promoter === 'object') return true;
     if (o.is_ad === true || o.isAd === true) return true;
@@ -301,6 +302,15 @@
   var diagKeys = {};
   var diagUrls = [];
   var DIAG_RE = /"([A-Za-z_]*(?:promot|sponsor|advertis|shopping|campaign|[Aa]d_|_ad"|[a-z]Ad[A-Z"]|isAd)[A-Za-z_]*)"\s*:\s*("[^"]{0,1}|true|false|null|-?\d|\{|\[)/g;
+  var diagCalls = [];
+  function diagCall(kind, url, status, ct) {
+    if (!diag) return;
+    var u = String(url || '').replace(/^https?:\/\/[^/]+/, '');
+    var name = /\/resource\/([A-Za-z]+)\//.exec(u);
+    var gq = /\/graphql\//.test(u) ? ' graphql' : '';
+    diagCalls.push(kind + ' ' + status + ' ' + (name ? name[1] : u.replace(/\?.*/, '').slice(0, 60)) + gq + ' [' + (ct || '').split(';')[0] + ']');
+    if (diagCalls.length > 60) diagCalls.shift();
+  }
   function diagRecord(url, text) {
     if (!diag || typeof text !== 'string') return;
     if (diagUrls.length < 40) diagUrls.push(String(url).replace(/\?.*/, '').slice(0, 120));
@@ -315,6 +325,8 @@
 
   function describeEl(el) {
     var parts = [el.tagName.toLowerCase()];
+    var cls = (el.getAttribute && el.getAttribute('class') || '').split(/\s+/).filter(Boolean).slice(0, 2).join('.');
+    if (cls) parts.push('.' + cls.slice(0, 40));
     ['data-test-id', 'data-grid-item', 'role', 'aria-label', 'data-test-giftwrap'].forEach(function (a) {
       if (el.hasAttribute && el.hasAttribute(a)) parts.push(a + '="' + String(el.getAttribute(a)).slice(0, 40) + '"');
     });
@@ -330,10 +342,11 @@
   });
   function diagReport() {
     var out = ['Cleanterest diagnóstico', 'url: ' + location.pathname,
-      'quitados de datos: ' + removed + ' | ocultos en página: ' + domHidden, '',
+      'quitados de datos: ' + removed + ' | ocultos en página: ' + domHidden,
+      'tableros: ' + (window.__cltBoardsInfo ? window.__cltBoardsInfo() : '?'), '',
       '# Errores de la página', diagErrors.join('\n') || '(ninguno)', '', '# Campos de publicidad vistos'];
     Object.keys(diagKeys).sort().forEach(function (k) { out.push(k + '  (x' + diagKeys[k] + ')'); });
-    out.push('', '# Peticiones', diagUrls.join('\n'), '', '# Estructura en pantalla');
+    out.push('', '# Llamadas de red (todas)', diagCalls.join('\n') || '(ninguna)', '', '# Peticiones revisadas', diagUrls.join('\n'), '', '# Estructura en pantalla');
     var seen = new Set();
     for (var y = 120; y < window.innerHeight; y += 140) {
       var el = document.elementFromPoint(window.innerWidth / 2, y), chain = [];
@@ -360,15 +373,14 @@
     if (typeof text !== 'string' || text.length < 2) return text;
     // Pestañas de tablero del inicio: Pinterest web solo las rellena si el
     // tablero trae should_show_more_ideas; si no, las deja en negro.
-    if (/\/resource\/BoardResource\/get\//.test(url || '')) {
-      if (text.indexOf('"should_show_more_ideas":false') !== -1) {
-        text = text.split('"should_show_more_ideas":false').join('"should_show_more_ideas":true');
-      } else if (/is_mobile_fork/.test(url) && text.indexOf('"should_show_more_ideas"') === -1) {
-        try {
-          var bj = JSON.parse(text), bd = bj && bj.resource_response && bj.resource_response.data;
-          if (bd && bd.type === 'board') { bd.should_show_more_ideas = true; text = JSON.stringify(bj); }
-        } catch (e) { }
-      }
+    if (text.indexOf('ShowMoreIdeas":false') !== -1 || text.indexOf('show_more_ideas":false') !== -1) {
+      text = text.replace(/"(should_show_more_ideas|shouldShowMoreIdeas)":false/g, '"$1":true');
+    }
+    if (/\/resource\/BoardResource\/get\//.test(url || '') && /is_mobile_fork/.test(url) && text.indexOf('"should_show_more_ideas"') === -1) {
+      try {
+        var bj = JSON.parse(text), bd = bj && bj.resource_response && bj.resource_response.data;
+        if (bd && bd.type === 'board') { bd.should_show_more_ideas = true; text = JSON.stringify(bj); }
+      } catch (e) { }
     }
     if (diag) diagRecord(url || '', text);
     var c = text.charAt(0);
@@ -385,7 +397,7 @@
   function isPinterestApi(url) {
     url = String(url || '');
     if (/^https?:\/\//i.test(url) && !/pinterest\./i.test(url)) return false;
-    return /\/resource\/|\/_graphql\/|\/v3\/|\/_ngjs\//.test(url);
+    return /\/resource\/|\/_\/graphql\/|\/_graphql\/|\/graphql\/|\/v3\/|\/_ngjs\//.test(url);
   }
 
   // fetch
@@ -408,6 +420,7 @@
       return p.then(function (res) {
         try {
           var ct = (res.headers.get('content-type') || '').toLowerCase();
+          diagCall('fetch', url, res.status, ct);
           if (ct.indexOf('json') === -1) return res;
           return res.clone().text().then(function (t) {
             try { onApiResponse(url, reqBody, t); } catch (e) { }
@@ -436,6 +449,9 @@
     var origSend = XP.send;
     XP.send = function (body) {
       var xhr = this, u = this.__cltUrl;
+      if (diag && isPinterestApi(u)) {
+        xhr.addEventListener('loadend', function () { try { diagCall('xhr', u, xhr.status, xhr.getResponseHeader('content-type')); } catch (e) { } });
+      }
       if (isPinterestApi(u) && (isSaveUrl(u) || /Board/i.test(u))) {
         xhr.addEventListener('load', function () {
           try {
@@ -790,14 +806,14 @@
     if (location.pathname.indexOf(autoSave.path) !== 0) return;
     var list = document.querySelectorAll('button,[role="button"]');
     for (var i = 0; i < list.length; i++) {
-      if (isSaveButton(list[i])) { autoSave = null; list[i].click(); return; }
+      if (isSaveButton(list[i])) { autoSave = null; bypassSave = true; list[i].click(); bypassSave = false; return; }
     }
   }
   function savePin(card) {
     // Si la propia tarjeta tiene botón Guardar, se usa directamente (más rápido).
     var own = card.querySelectorAll('button,[role="button"]');
     for (var i = 0; i < own.length; i++) {
-      if (isSaveButton(own[i], true)) { own[i].click(); return; }
+      if (isSaveButton(own[i], true)) { bypassSave = true; own[i].click(); bypassSave = false; return; }
     }
     var a = pinLink(card);
     if (!a) return;
@@ -879,6 +895,11 @@
   var boardCache = null;
   try { boardCache = JSON.parse(localStorage.getItem(BOARDS_KEY) || 'null'); } catch (e) { boardCache = null; }
   var boardsLoading = null;
+  var boardsError = '';
+  window.__cltBoardsInfo = function () {
+    return (boardCache ? boardCache.all.length + ' cargados (' + Math.round((Date.now() - boardCache.t) / 60000) + ' min)' : 'sin cargar') +
+      (boardsError ? ' | último error: ' + boardsError : '') + ' | csrf: ' + (csrf() ? 'sí' : 'no');
+  };
 
   function boardFrom(o) {
     return {
@@ -942,8 +963,9 @@
       var keepRecent = boardCache && boardCache.recent ? boardCache.recent : [];
       boardCache = { t: Date.now(), all: uniq(all), recent: uniq(recent.concat(keepRecent)).slice(0, 5) };
       try { localStorage.setItem(BOARDS_KEY, JSON.stringify(boardCache)); } catch (e) { }
+      boardsError = '';
       return boardCache;
-    }).finally(function () { boardsLoading = null; });
+    }).catch(function (err) { boardsError = String(err && err.message || err).slice(0, 80); throw err; }).finally(function () { boardsLoading = null; });
     return boardsLoading;
   }
   // Precarga discreta al poco de abrir la app.
@@ -955,7 +977,14 @@
     return m ? m[1] : '';
   }
 
-  function saveToBoard(pinId, board, card) {
+  // Plan B al guardar: el flujo de Pinterest (su propio botón si lo hay).
+  var bypassSave = false;
+  function nativeSave(card, btn) {
+    if (btn && btn.isConnected) { bypassSave = true; btn.click(); bypassSave = false; return; }
+    if (card) savePin(card);
+  }
+
+  function saveToBoard(pinId, board, card, btn) {
     showToast('Guardado en ' + board.name);
     apiCreate('RepinResource', {
       board_id: board.id, pin_id: pinId, clientTrackingParams: null,
@@ -970,8 +999,8 @@
         try { localStorage.setItem(BOARDS_KEY, JSON.stringify(boardCache)); } catch (e) { }
       }
     }).catch(function () {
-      showToast('No se ha podido guardar. Abriendo el pin…');
-      if (card) savePin(card);
+      showToast('No se ha podido guardar con la lista rápida');
+      nativeSave(card, btn);
     });
   }
 
@@ -981,7 +1010,7 @@
     var p = document.getElementById('clt-picker');
     if (p) { p.classList.add('clt-out'); setTimeout(function () { p.remove(); }, 180); }
   }
-  function openPicker(pinId, card) {
+  function openPicker(pinId, card, btn) {
     closePicker();
     var wrap = document.createElement('div');
     wrap.id = 'clt-picker';
@@ -1003,7 +1032,7 @@
       nm.textContent = b.name;
       r.appendChild(th); r.appendChild(nm);
       if (b.secret) { var lk = document.createElement('span'); lk.className = 'clt-pk-lock'; lk.innerHTML = ICON_LOCK; r.appendChild(lk); }
-      r.addEventListener('click', function () { closePicker(); saveToBoard(pinId, b, card); });
+      r.addEventListener('click', function () { closePicker(); saveToBoard(pinId, b, card, btn); });
       return r;
     }
     function title(t) { var h = document.createElement('div'); h.className = 'clt-pk-title'; h.textContent = t; return h; }
@@ -1024,13 +1053,32 @@
     }
     render();
     loadBoards().then(function () { if (wrap.isConnected && !input.value) render(); })
-      .catch(function () { if (!boardCache && wrap.isConnected) { closePicker(); savePin(card); } });
+      .catch(function () { if (!boardCache && wrap.isConnected) { closePicker(); nativeSave(card, btn); } });
     input.addEventListener('input', render);
     wrap.querySelector('.clt-pk-bg').addEventListener('click', closePicker);
     wrap.querySelector('.clt-pk-x').addEventListener('click', closePicker);
     // Crear tablero: se usa el flujo de Pinterest (abre el pin y su "Guardar").
-    wrap.querySelector('.clt-pk-create').addEventListener('click', function () { closePicker(); savePin(card); });
+    wrap.querySelector('.clt-pk-create').addEventListener('click', function () { closePicker(); nativeSave(card, btn); });
   }
+
+  // Cualquier botón "Guardar" de Pinterest abre la lista rápida (si ya están
+  // los tableros cargados; si no, actúa el de Pinterest como siempre).
+  document.addEventListener('click', function (e) {
+    if (bypassSave || !boardCache || !boardCache.all || !boardCache.all.length) return;
+    var btn = e.target && e.target.closest && e.target.closest('button,[role="button"]');
+    if (!btn || btn.closest('#clt-picker,#clt-menu,[role="dialog"],[aria-modal="true"],form')) return;
+    if (btn.getAttribute('type') === 'submit') return;
+    var label = ((btn.getAttribute('aria-label') || '') + ' ' + (btn.textContent || '')).trim().toLowerCase();
+    if (!/^(guardar|save)$/.test(label) && !/^(guardar|save) /.test(label)) return;
+    if (/^(guardado|saved)/.test(label)) return;
+    var card = btn.closest(CARD_SEL);
+    var pinId = card ? cardPin(card) : ((/\/pin\/(\d+)/.exec(location.pathname) || [])[1] || '');
+    if (!pinId) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.stopImmediatePropagation();
+    openPicker(pinId, card, btn);
+  }, true);
 
   /* ---------- 3d. Menú al mantener pulsado (como la app) ---------- */
 
