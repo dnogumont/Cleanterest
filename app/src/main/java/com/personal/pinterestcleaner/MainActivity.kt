@@ -54,6 +54,8 @@ class MainActivity : Activity() {
     private var splash: View? = null
     private var splashShownAt = 0L
     private var pageColor = Color.WHITE
+    private var pinsReady = false
+    private var themeReported = false
     @Volatile private var removedFromData = 0
     @Volatile private var hiddenOnPage = 0
     private val prefs by lazy { getSharedPreferences("cleanterest", MODE_PRIVATE) }
@@ -87,28 +89,63 @@ class MainActivity : Activity() {
     // Mismo fondo y mismo tamaño de logo que la pantalla de inicio del sistema
     // (Android 12+), para que el paso de una a otra no se note.
     private fun showSplash() {
+        val night = isNightMode()
         val logo = ImageView(this).apply {
             setImageResource(R.drawable.ic_launcher_foreground)
             contentDescription = getString(R.string.app_name)
         }
+        val bg = if (night) DARK_BG else SPLASH_BG
         val view = FrameLayout(this).apply {
-            setBackgroundColor(SPLASH_BG)
+            setBackgroundColor(bg)
             isClickable = true // que no se pueda tocar la web por debajo
-            addView(logo, FrameLayout.LayoutParams(dp(288), dp(288), Gravity.CENTER))
+            if (night) {
+                // Modo oscuro: fondo oscuro e icono rosa (sin deslumbrar).
+                addView(View(this@MainActivity).apply {
+                    background = android.graphics.drawable.GradientDrawable().apply {
+                        shape = android.graphics.drawable.GradientDrawable.OVAL
+                        setColor(SPLASH_BG)
+                    }
+                }, FrameLayout.LayoutParams(dp(160), dp(160), Gravity.CENTER))
+                addView(logo, FrameLayout.LayoutParams(dp(240), dp(240), Gravity.CENTER))
+            } else {
+                addView(logo, FrameLayout.LayoutParams(dp(288), dp(288), Gravity.CENTER))
+            }
         }
         addContentView(view, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         splash = view
         splashShownAt = SystemClock.uptimeMillis()
-        setSystemBars(SPLASH_BG)
-        // Por si Pinterest tarda o no hay conexión: nunca más de 5 s.
-        view.postDelayed({ hideSplash() }, SPLASH_MAX_MS)
+        setSystemBars(bg)
+        // Por si Pinterest tarda o no hay conexión: nunca más de 6 s.
+        view.postDelayed({ hideSplash(force = true) }, SPLASH_MAX_MS)
     }
 
-    /** Oculta el logo cuando ya hay pines, pero no antes de 1 s. */
-    private fun hideSplash() {
+    /** Recarga tapando la página con el logo, para que no se vea el paso de claro a oscuro. */
+    private fun reloadBehindSplash() {
+        pinsReady = false
+        themeReported = false
+        if (splash == null) showSplash()
+        web.reload()
+    }
+
+    private fun onPinsReady() {
+        if (pinsReady) return
+        pinsReady = true
+        hideSplash()
+        // Si Pinterest no llega a ponerse en el modo del móvil, quitar el logo igualmente.
+        splash?.postDelayed({ hideSplash(force = true) }, 2500)
+    }
+
+    /**
+     * Quita el logo cuando hay pines con imagen y Pinterest ya está en el mismo
+     * modo (claro/oscuro) que el móvil: así no hay fogonazo blanco. Mínimo 1 s.
+     */
+    private fun hideSplash(force: Boolean = false) {
         val view = splash ?: return
+        val pageIsDark = Color.luminance(pageColor) < 0.5f
+        val themeOk = themeReported && pageIsDark == isNightMode()
+        if (!force && !(pinsReady && themeOk)) return
         val wait = SPLASH_MIN_MS - (SystemClock.uptimeMillis() - splashShownAt)
-        if (wait > 0) { view.postDelayed({ hideSplash() }, wait); return }
+        if (wait > 0) { view.postDelayed({ hideSplash(force) }, wait); return }
         splash = null
         setSystemBars(pageColor)
         view.animate().alpha(0f).setDuration(250).withEndAction {
@@ -201,7 +238,7 @@ class MainActivity : Activity() {
                 if (scriptHandler == null) view.evaluateJavascript(script, null)
                 CookieManager.getInstance().flush()
                 // Si la página no tiene pines (p. ej. la de iniciar sesión), quitar el logo igual.
-                view.postDelayed({ hideSplash() }, 600)
+                view.postDelayed({ if (!pinsReady) hideSplash(force = true) }, 3000)
             }
 
             // Si Android cierra el motor del WebView (falta de memoria), en lugar de
@@ -355,9 +392,9 @@ class MainActivity : Activity() {
                     .putString(KEY_KEYWORDS, words.text.toString())
                     .apply()
                 installScript()
-                web.reload()
+                reloadBehindSplash()
             }
-            .setNeutralButton("Recargar") { _, _ -> web.reload() }
+            .setNeutralButton("Recargar") { _, _ -> reloadBehindSplash() }
             .setNegativeButton("Cancelar", null)
             .show()
     }
@@ -371,13 +408,17 @@ class MainActivity : Activity() {
 
         @JavascriptInterface
         fun ready() {
-            runOnUiThread { hideSplash() }
+            runOnUiThread { onPinsReady() }
         }
 
         @JavascriptInterface
         fun theme(css: String) {
             val color = parseCssColor(css) ?: return
-            runOnUiThread { applyBarColor(color) }
+            runOnUiThread {
+                themeReported = true
+                applyBarColor(color)
+                hideSplash()
+            }
         }
     }
 
@@ -463,7 +504,7 @@ class MainActivity : Activity() {
         private val DARK_BG = Color.rgb(17, 17, 17)
         private val SPLASH_BG = Color.rgb(0xE6, 0x00, 0x5C)
         private const val SPLASH_MIN_MS = 1000L
-        private const val SPLASH_MAX_MS = 5000L
+        private const val SPLASH_MAX_MS = 6000L
         private const val KEY_HIDE_ADS = "hideAds"
         private const val KEY_KEYWORDS = "keywords"
         private val PINTEREST_HOST = Regex("(^|\\.)pinterest\\.[a-z]{2,3}(\\.[a-z]{2})?$")

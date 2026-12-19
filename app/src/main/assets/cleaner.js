@@ -274,13 +274,23 @@
   }
 
   var readySent = false;
+  // "Listo" = al menos un pin con su imagen ya descargada (no un rectángulo vacío).
   function checkReady() {
     if (readySent) return;
-    if (document.querySelector(CARD_SEL + ' img')) {
-      readySent = true;
-      try { window.CleanerBridge && window.CleanerBridge.ready(); } catch (e) { }
+    var imgs = document.querySelectorAll(CARD_SEL + ' img');
+    for (var i = 0; i < imgs.length; i++) {
+      if (imgs[i].complete && imgs[i].naturalWidth > 0) {
+        readySent = true;
+        reportTheme();
+        try { window.CleanerBridge && window.CleanerBridge.ready(); } catch (e) { }
+        return;
+      }
     }
   }
+  // Las imágenes cargan después de añadirse: se vuelve a mirar en cada carga.
+  document.addEventListener('load', function (e) {
+    if (!readySent && e.target && e.target.tagName === 'IMG') checkReady();
+  }, true);
 
   var pending = [];
   var scheduled = false;
