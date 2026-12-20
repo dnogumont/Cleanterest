@@ -206,7 +206,61 @@
     rebuildAdIdRe();
   }
 
+  /*
+   * Pinterest disfraza los campos de publicidad: en vez de "is_promoted" manda
+   * un nombre de 8 letras que se calcula con la versión de su web (o la versión
+   * más "-p", "-pc", "-pa"). Se calculan igual que lo hace la propia web.
+   */
+  var OBF_NAMES = ["oneTapDesktop","oneTapDesktopCarousel","oneTapPromotedPin","pinRepFooter","pinRepFooterOrganicTitle","pinRepVideo","pinRepVideoPlaceholder","pinPromotionIdResponseKey","pinPromotionIdCamelResponseKey","adDataResponseKey","isPromotedResponseKey","isPromotedCamelResponseKey","adDestinationUrlResponseKey","adDestinationUrlCamelResponseKey","adDisclosureSprite","promoterResponseKey","campaignIdResponseKey","campaignIdCamelResponseKey","advertiserIdResponseKey","advertiserIdCamelResponseKey","isThirdPartyAdResponseKey","isThirdPartyAdCamelResponseKey","promotedIsRemovableResponseKey","promotedIsRemovableCamelResponseKey","promotedIsLeadAdResponseKey","promotedIsLeadAdCamelResponseKey","promotedLeadFormResponseKey","promotedLeadFormCamelResponseKey","adTargetingAttributionResponseKey","adTargetingAttributionCamelResponseKey","adMatchReasonResponseKey","adMatchReasonCamelResponseKey","isDownstreamPromotionResponseKey","isDownstreamPromotionCamelResponseKey","thirdPartyPinOwnerResponseKey","thirdPartyPinOwnerCamelResponseKey","isEligibleForWebCloseupResponseKey","isEligibleForWebCloseupCamelResponseKey","adDataCamelResponseKey","adFieldsPackResponseKey","insertionIdResponseKey","insertionIdCamelResponseKey","adTargetingAttributionReasonsResponseKey","adTargetingAttributionReasonsCamelResponseKey"];
+  // Basta con que estén a true:
+  var OBF_TRUE = ['isPromotedResponseKey', 'isPromotedCamelResponseKey', 'isThirdPartyAdResponseKey', 'isThirdPartyAdCamelResponseKey', 'isDownstreamPromotionResponseKey', 'isDownstreamPromotionCamelResponseKey'];
+  // Basta con que tengan valor (id de promoción, anunciante, campaña...):
+  var OBF_SET = ['pinPromotionIdResponseKey', 'pinPromotionIdCamelResponseKey', 'adDataResponseKey', 'adDataCamelResponseKey', 'promoterResponseKey',
+    'campaignIdResponseKey', 'campaignIdCamelResponseKey', 'advertiserIdResponseKey', 'advertiserIdCamelResponseKey', 'adDestinationUrlResponseKey',
+    'adDestinationUrlCamelResponseKey', 'insertionIdResponseKey', 'insertionIdCamelResponseKey', 'adFieldsPackResponseKey'];
+  var obfTrue = [], obfSet = [], obfShas = {}, OBF_RE = null, adTestIds = [];
+  function obfHash(e) { var t = 0x811c9dc5; for (var n = 0; n < e.length; n++) t = Math.imul(t + e.charCodeAt(n) + 1, 0x1000193); return t; }
+  function obfSeed(e) {
+    var A = 'abcdefghjkmnpqrstuvwxyz', B = A + '23456789';
+    var a = obfHash(e), p = A[(a % A.length + A.length) % A.length];
+    for (var t = 1; t < 8; t++) { a = obfHash(e + ':' + t + ':' + a); p += B[(a % B.length + B.length) % B.length]; }
+    return p;
+  }
+  function learnSha(sha) {
+    if (!/^[0-9a-f]{7}$/.test(sha || '') || obfShas[sha]) return;
+    obfShas[sha] = 1;
+    var taken = new Set(), map = {};
+    OBF_NAMES.forEach(function (n) {
+      var seed = sha + ':' + n, k = obfSeed(seed);
+      for (var i = 2; taken.has(k); i++) k = obfSeed(seed + i);
+      taken.add(k); map[n] = k;
+    });
+    OBF_TRUE.forEach(function (n) { obfTrue.push(map[n]); });
+    OBF_SET.forEach(function (n) { obfSet.push(map[n]); });
+    obfSet.push(sha + '-p', sha + '-pc', sha + '-pa');
+    // En la página, la tarjeta de un pin promocionado lleva como data-test-id
+    // la versión a secas o el nombre disfrazado de "oneTapPromotedPin".
+    adTestIds.push(sha, map.oneTapPromotedPin);
+    OBF_RE = new RegExp('"(?:' + obfTrue.concat(obfSet).map(function (k) { return k.replace(/[-]/g, '\\-'); }).join('|') + ')"\\s*:\\s*(?!null|false|""|0[,}])');
+  }
+  function shaFromText(t) {
+    var i = t.indexOf('"appVersion":"');
+    if (i !== -1) learnSha(t.substr(i + 14, 7));
+    i = t.indexOf('"app_version":"');
+    if (i !== -1) learnSha(t.substr(i + 15, 7));
+  }
+  function isObfAd(o) {
+    var i, v;
+    for (i = 0; i < obfTrue.length; i++) if (o[obfTrue[i]] === true) return true;
+    for (i = 0; i < obfSet.length; i++) {
+      v = o[obfSet[i]];
+      if (v !== undefined && v !== null && v !== false && v !== '' && v !== 0) return true;
+    }
+    return false;
+  }
+
   function isAdObject(o) {
+    if (obfTrue.length && isObfAd(o)) return true;
     if (adIdSet.size && ((typeof o.id === 'string' && adIdSet.has(o.id)) || (typeof o.entityId === 'string' && adIdSet.has(o.entityId)) ||
       (typeof o.pinId === 'string' && adIdSet.has(o.pinId)) || (typeof o.pin_id === 'string' && adIdSet.has(o.pin_id))) &&
       (o.images || o.image_signature || o.imageSignature || o.grid_title !== undefined || o.gridTitle !== undefined || o.type === 'pin' || o.__typename === 'Pin')) return true;
@@ -475,10 +529,11 @@
         if (bd && bd.type === 'board') { bd.should_show_more_ideas = true; text = JSON.stringify(bj); }
       } catch (e) { }
     }
+    shaFromText(text);
     if (diag) { diagRecord(url || '', text); diagTexts.push({ src: String(url || '').replace(/\?.*/, '').slice(0, 80), text: text }); if (diagTexts.length > 40) diagTexts.shift(); }
     var c = text.charAt(0);
     if (c !== '{' && c !== '[') return text;
-    if (!keywords.length && !(hideAds && (AD_HINT.test(text) || (AD_ID_RE && AD_ID_RE.test(text))))) return text;
+    if (!keywords.length && !(hideAds && (AD_HINT.test(text) || (OBF_RE && OBF_RE.test(text)) || (AD_ID_RE && AD_ID_RE.test(text))))) return text;
     var data;
     try { data = JSON.parse(text); } catch (e) { return text; }
     var n = clean(data, 0);
@@ -598,7 +653,15 @@
    * que está en pantalla, y moverlos deja zonas negras).
    */
   var CARD_SEL = '[data-grid-item]';
-  var AD_SEL = '[data-test-id*="promoted" i]';
+  var AD_SEL_BASE = '[data-test-id*="promoted" i]';
+  var AD_SEL = AD_SEL_BASE, adSelFor = 0;
+  function adSel() {
+    if (adSelFor !== adTestIds.length) {
+      adSelFor = adTestIds.length;
+      AD_SEL = AD_SEL_BASE + adTestIds.map(function (t) { return ',[data-test-id="' + t + '"]'; }).join('');
+    }
+    return AD_SEL;
+  }
   var AD_LABELS = ['promocionado', 'promocionada', 'promoted', 'patrocinado', 'patrocinada', 'sponsored',
     'pin promocionado', 'promoted pin', 'contenido patrocinado',
     'promocionado por', 'promocionada por', 'promoted by', 'patrocinado por', 'patrocinada por', 'sponsored by'];
@@ -653,8 +716,8 @@
     if (!root || !root.isConnected || root.__cltHidden) return;
     var n = 0, i, list;
     if (hideAds) {
-      if (root.matches(AD_SEL)) n += hideCard(root);
-      list = root.querySelectorAll(AD_SEL);
+      if (root.matches(adSel())) n += hideCard(root);
+      list = root.querySelectorAll(adSel());
       for (i = 0; i < list.length; i++) n += hideCard(list[i]);
       list = root.querySelectorAll('[aria-label]');
       for (i = 0; i < list.length; i++) {
