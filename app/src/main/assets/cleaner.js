@@ -214,10 +214,10 @@
   var OBF_NAMES = ["oneTapDesktop","oneTapDesktopCarousel","oneTapPromotedPin","pinRepFooter","pinRepFooterOrganicTitle","pinRepVideo","pinRepVideoPlaceholder","pinPromotionIdResponseKey","pinPromotionIdCamelResponseKey","adDataResponseKey","isPromotedResponseKey","isPromotedCamelResponseKey","adDestinationUrlResponseKey","adDestinationUrlCamelResponseKey","adDisclosureSprite","promoterResponseKey","campaignIdResponseKey","campaignIdCamelResponseKey","advertiserIdResponseKey","advertiserIdCamelResponseKey","isThirdPartyAdResponseKey","isThirdPartyAdCamelResponseKey","promotedIsRemovableResponseKey","promotedIsRemovableCamelResponseKey","promotedIsLeadAdResponseKey","promotedIsLeadAdCamelResponseKey","promotedLeadFormResponseKey","promotedLeadFormCamelResponseKey","adTargetingAttributionResponseKey","adTargetingAttributionCamelResponseKey","adMatchReasonResponseKey","adMatchReasonCamelResponseKey","isDownstreamPromotionResponseKey","isDownstreamPromotionCamelResponseKey","thirdPartyPinOwnerResponseKey","thirdPartyPinOwnerCamelResponseKey","isEligibleForWebCloseupResponseKey","isEligibleForWebCloseupCamelResponseKey","adDataCamelResponseKey","adFieldsPackResponseKey","insertionIdResponseKey","insertionIdCamelResponseKey","adTargetingAttributionReasonsResponseKey","adTargetingAttributionReasonsCamelResponseKey"];
   // Basta con que estén a true:
   var OBF_TRUE = ['isPromotedResponseKey', 'isPromotedCamelResponseKey', 'isThirdPartyAdResponseKey', 'isThirdPartyAdCamelResponseKey', 'isDownstreamPromotionResponseKey', 'isDownstreamPromotionCamelResponseKey'];
-  // Basta con que tengan valor (id de promoción, anunciante, campaña...):
-  var OBF_SET = ['pinPromotionIdResponseKey', 'pinPromotionIdCamelResponseKey', 'adDataResponseKey', 'adDataCamelResponseKey', 'promoterResponseKey',
-    'campaignIdResponseKey', 'campaignIdCamelResponseKey', 'advertiserIdResponseKey', 'advertiserIdCamelResponseKey', 'adDestinationUrlResponseKey',
-    'adDestinationUrlCamelResponseKey', 'insertionIdResponseKey', 'insertionIdCamelResponseKey', 'adFieldsPackResponseKey'];
+  // Basta con que tengan valor: solo los que únicamente tienen los anuncios
+  // (otros, como el id de inserción, los llevan también los pines normales).
+  var OBF_SET = ['pinPromotionIdResponseKey', 'pinPromotionIdCamelResponseKey', 'promoterResponseKey',
+    'adDestinationUrlResponseKey', 'adDestinationUrlCamelResponseKey'];
   var obfTrue = [], obfSet = [], obfShas = {}, OBF_RE = null, adTestIds = [];
   function obfHash(e) { var t = 0x811c9dc5; for (var n = 0; n < e.length; n++) t = Math.imul(t + e.charCodeAt(n) + 1, 0x1000193); return t; }
   function obfSeed(e) {
@@ -237,7 +237,7 @@
     });
     OBF_TRUE.forEach(function (n) { obfTrue.push(map[n]); });
     OBF_SET.forEach(function (n) { obfSet.push(map[n]); });
-    obfSet.push(sha + '-p', sha + '-pc', sha + '-pa');
+    obfSet.push(sha + '-p', sha + '-pc');
     // En la página, la tarjeta de un pin promocionado lleva como data-test-id
     // la versión a secas o el nombre disfrazado de "oneTapPromotedPin".
     adTestIds.push(sha, map.oneTapPromotedPin);
@@ -254,7 +254,9 @@
     for (i = 0; i < obfTrue.length; i++) if (o[obfTrue[i]] === true) return true;
     for (i = 0; i < obfSet.length; i++) {
       v = o[obfSet[i]];
-      if (v !== undefined && v !== null && v !== false && v !== '' && v !== 0) return true;
+      if (v === undefined || v === null || v === false || v === '' || v === 0 || v === '0') continue;
+      if (typeof v === 'object' && !Object.keys(v).length) continue;
+      return true;
     }
     return false;
   }
@@ -277,6 +279,13 @@
     return false;
   }
 
+  function countPins(node, d) {
+    if (!node || typeof node !== 'object' || d > 60) return 0;
+    var c = 0;
+    if (!Array.isArray(node) && looksLikePin(node)) c++;
+    for (var k in node) if (node[k] && typeof node[k] === 'object') c += countPins(node[k], d + 1);
+    return c;
+  }
   function looksLikePin(o) {
     return o.type === 'pin' || o.__typename === 'Pin' ||
       ('grid_title' in o) || ('gridTitle' in o) || ('images' in o && 'id' in o);
@@ -363,7 +372,7 @@
   var diagCalls = [];
   var EXP_KEY_RE = /(^|_)(exp|aid|web|mweb|dweb|ace|hf|auth|spx|smb|pbm|ngapi|sterling|pinnacle|shopify|boost|catalog|media_library|perf_plus)_|_(exp|experiment|gate|fix|logging|staging|production|aa|mvp|alpha)$/;
   var hookCount = { fetch: 0, xhr: 0 };
-  var diagTexts = [], diagAdIds = [];
+  var diagTexts = [], diagAdIds = [], diagRemovals = [];
   // Ficha de un anuncio que se ha colado: dónde venía y con qué campos, para
   // poder quitarlo de los datos la próxima vez (solo nombres y valores cortos).
   function summarize(o) {
@@ -471,6 +480,7 @@
       'quitados de datos: ' + removed + ' | ocultos en página: ' + domHidden,
       'tableros: ' + (window.__cltBoardsInfo ? window.__cltBoardsInfo() : '?'),
       'peticiones vistas: fetch ' + hookCount.fetch + ' | xhr ' + hookCount.xhr, '',
+      '# Anuncios quitados de los datos', diagRemovals.join('\n') || '(ninguno)', '',
       '# Anuncios que se han colado (ocultos en pantalla)', diagAdIds.slice(-3).map(adDossier).join('\n') || '(ninguno)', '',
       '# Últimos guardados', (function () { try { return JSON.parse(localStorage.getItem(SAVE_LOG_KEY) || '[]').join('\n'); } catch (e) { return ''; } })() || '(ninguno)', '',
       '# Errores de la página', diagErrors.join('\n') || '(ninguno)', '', '# Campos de publicidad vistos'];
@@ -538,7 +548,14 @@
     try { data = JSON.parse(text); } catch (e) { return text; }
     var n = clean(data, 0);
     if (!n) return text;
+    // Freno de seguridad: si una respuesta perdería muchos de sus pines, la
+    // detección se equivoca (y el feed dejaría de cargar): se deja intacta.
+    if (!keywords.length && n > 3) {
+      var total = countPins(JSON.parse(text), 0);
+      if (n > total * 0.4) { if (diag) diagErrors.push('freno de datos: ' + n + ' de ' + total + ' en ' + String(url).replace(/\?.*/, '').slice(0, 60)); return text; }
+    }
     bump(n);
+    if (diag && diagRemovals.length < 30) diagRemovals.push(n + ' quitados en ' + String(url).replace(/\?.*/, '').slice(0, 70));
     return JSON.stringify(data);
   }
 
