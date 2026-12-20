@@ -199,7 +199,7 @@
   rebuildAdIdRe();
   function learnAdId(id) {
     id = String(id || '');
-    if (!/^\d{6,25}$/.test(id) || adIdSet.has(id)) return;
+    if (!/^(\d{6,25}|[A-Za-z0-9_-]{20,120})$/.test(id) || adIdSet.has(id)) return;
     adIdSet.add(id); adIds.push(id);
     if (adIds.length > 150) adIdSet.delete(adIds.shift());
     try { localStorage.setItem(LEARN_KEY, JSON.stringify(adIds)); } catch (e) { }
@@ -310,6 +310,13 @@
     // Aristas de Relay/GraphQL: { node: { ...pin } }
     if (o.node && typeof o.node === 'object' && !Array.isArray(o.node) && isFiltered(o.node)) return true;
     if (hideAds && isAdObject(o)) return true;
+    // Envoltorios de un solo pin ({ pin: {...anuncio} }, { object: ... }...).
+    if (hideAds) {
+      for (var wk in o) {
+        var wv = o[wk];
+        if (wv && typeof wv === 'object' && !Array.isArray(wv) && looksLikePin(wv) && isAdObject(wv)) return true;
+      }
+    }
     if (keywords.length && looksLikePin(o) && hasKeyword(pinText(o))) return true;
     return false;
   }
@@ -395,6 +402,7 @@
       var t = diagTexts[i].text;
       if (t.indexOf(id) === -1 && (!b64 || t.indexOf(b64) === -1)) continue;
       var data; try { data = JSON.parse(t); } catch (e) { lines.push('  en ' + diagTexts[i].src + ' (no es JSON)'); break; }
+      var at0 = t.indexOf(id) !== -1 ? t.indexOf(id) : t.indexOf(b64);
       var found = null;
       (function walk(n, d, path, parent) {
         if (found || !n || typeof n !== 'object' || d > 30) return;
@@ -407,6 +415,10 @@
         for (var key in n) if (n[key] && typeof n[key] === 'object') walk(n[key], d + 1, path + '.' + key, n);
       })(data, 0, '', null);
       lines.push('  en ' + diagTexts[i].src + (found ? ' ruta ' + found.path.slice(-160) : ' (solo mencionado)'));
+      if (!found) {
+        var near = t.slice(Math.max(0, at0 - 2500), at0 + 2500).match(/"[A-Za-z0-9_]+"\s*:\s*(true|false|null|-?\d+|"[^"]{0,30}")?/g) || [];
+        lines.push('  claves cerca: ' + near.slice(0, 120).join(' ').slice(0, 2500));
+      }
       if (found) {
         lines.push('  campos: ' + summarize(found.o));
         if (found.p) lines.push('  contenedor: ' + summarize(found.p));
@@ -540,7 +552,7 @@
       } catch (e) { }
     }
     shaFromText(text);
-    if (diag) { diagRecord(url || '', text); diagTexts.push({ src: String(url || '').replace(/\?.*/, '').slice(0, 80), text: text }); if (diagTexts.length > 40) diagTexts.shift(); }
+    if (diag) { diagRecord(url || '', text); diagTexts.push({ src: String(url || '').replace(/\?.*/, '').slice(0, 80), text: text }); if (diagTexts.length > 60) diagTexts.shift(); }
     var c = text.charAt(0);
     if (c !== '{' && c !== '[') return text;
     if (!keywords.length && !(hideAds && (AD_HINT.test(text) || (OBF_RE && OBF_RE.test(text)) || (AD_ID_RE && AD_ID_RE.test(text))))) return text;
@@ -559,8 +571,11 @@
     return JSON.stringify(data);
   }
 
+  // Peticiones de estadísticas y experimentos: no traen pines, no se tocan.
+  var TRACKING_RE = /\/resource\/(ApiC|ApiS|ActiveUser|ActivateExperiment|UserRegisterTrackAction|UserExperience\w*|ShareSuggestions|Conversations)Resource\//;
   function isPinterestApi(url) {
     url = String(url || '');
+    if (TRACKING_RE.test(url)) return false;
     if (/^https?:\/\//i.test(url) && !/pinterest\./i.test(url)) return false;
     return /\/resource\/|\/_\/graphql\/|\/_graphql\/|\/graphql\/|\/v3\/|\/_ngjs\//.test(url);
   }
