@@ -9,6 +9,6 @@
         <intent
             android:action="com.personal.pinterestcleaner.SETTINGS"
             android:targetPackage="com.personal.pinterestcleaner"
-            android:targetClass="com.personal.pinterestcleaner.MainActivity" />
+            android:targetClass="com.personal.pinterestcleaner.SettingsShortcutActivity" />
     </shortcut>
 </shortcuts>

@@ -442,7 +442,25 @@
     out.push('', '# Etiquetas', Object.keys(labels).join(' | ') || '(ninguna)');
     return out.join('\n');
   }
-  window.__cleanterest_diag = diagReport;
+  // Al salir de la app (para abrir Ajustes desde el icono) Android puede
+  // reiniciarla y Pinterest se recarga: se guarda antes el diagnóstico.
+  var DIAG_LAST_KEY = 'clt_diag_last';
+  function storeDiag() {
+    if (!diag || !hookCount.fetch && !hookCount.xhr && !diagTexts.length) return;
+    try { localStorage.setItem(DIAG_LAST_KEY, JSON.stringify({ t: Date.now(), r: diagReport() })); } catch (e) { }
+  }
+  if (diag) {
+    document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'hidden') storeDiag(); });
+    window.addEventListener('pagehide', storeDiag);
+  }
+  window.__cleanterest_diag = function () {
+    if (!diag) return '';
+    var now = diagReport(), last = null;
+    try { last = JSON.parse(localStorage.getItem(DIAG_LAST_KEY) || 'null'); } catch (e) { }
+    if (!last || !last.r || Date.now() - last.t > 30 * 60 * 1000) return now;
+    var mins = Math.round((Date.now() - last.t) / 60000);
+    return '=== Guardado al salir de la app (hace ' + mins + ' min) ===\n' + last.r + '\n\n=== Página actual ===\n' + now;
+  };
 
   function filterJsonText(text, url) {
     if (typeof text !== 'string' || text.length < 2) return text;
