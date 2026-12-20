@@ -886,7 +886,9 @@
     st.textContent = '@media (max-width:599px){' +
       ':has(> .masonryContainer){overflow-x:clip !important}' +
       '.masonryContainer{margin-left:-2px !important;width:calc(100% + 4px) !important;max-width:none !important}' +
-      '[class*="Masonry__Item"] [class*="paddingX100_"]{padding:1.5px !important;margin-bottom:2px !important}}';
+      '[class*="Masonry__Item"] [class*="paddingX100_"]{padding:1.5px !important;margin-bottom:2px !important}}' +
+      // Aviso de Pinterest al guardar un pin (el del check azul): fuera.
+      '[data-test-id="toast-layer"] > :has([data-test-id="pin-save-toast"]){display:none !important}';
     (document.head || document.documentElement).appendChild(st);
   }
   if (document.documentElement) addGridStyle();
