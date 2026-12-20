@@ -72,6 +72,7 @@
     }
   }
 
+  var jparse = JSON.parse; // el original: el propio script no pasa por el filtro
   var hideAds = CONFIG.hideAds !== false;
   var keywords = (CONFIG.keywords || [])
     .map(function (k) { return String(k).toLowerCase().trim(); })
@@ -100,7 +101,7 @@
   var boardNames = {};
   var SAVED_KEY = 'clt_saved_in';
   var savedIn = {};
-  try { savedIn = JSON.parse(localStorage.getItem(SAVED_KEY) || '{}') || {}; } catch (e) { savedIn = {}; }
+  try { savedIn = jparse(localStorage.getItem(SAVED_KEY) || '{}') || {}; } catch (e) { savedIn = {}; }
 
   function collectBoards(node, depth) {
     if (depth > 12 || !node || typeof node !== 'object') return;
@@ -126,7 +127,7 @@
     var isBoards = isBoardListUrl(url) && !isSaveUrl(url);
     var isSave = isSaveUrl(url);
     if (!isBoards && !isSave) return;
-    var data; try { data = JSON.parse(text); } catch (e) { return; }
+    var data; try { data = jparse(text); } catch (e) { return; }
     collectBoards(data, 0);
     if (!isSave) return;
     var body = ''; try { body = decodeURIComponent(bodyText(reqBody).replace(/\+/g, ' ')); } catch (e) { body = bodyText(reqBody); }
@@ -190,7 +191,7 @@
   // la próxima vez que lleguen, antes de pintarse, sin dejar hueco.
   var LEARN_KEY = 'clt_ad_ids';
   var adIds = [];
-  try { adIds = JSON.parse(localStorage.getItem(LEARN_KEY) || '[]') || []; } catch (e) { adIds = []; }
+  try { adIds = jparse(localStorage.getItem(LEARN_KEY) || '[]') || []; } catch (e) { adIds = []; }
   var adIdSet = new Set(adIds);
   var AD_ID_RE = null;
   function rebuildAdIdRe() {
@@ -205,8 +206,8 @@
    */
   var IMG_KEY = 'clt_ad_imgs', AKEY_KEY = 'clt_ad_keys';
   var adImgs = [], adKeys = [];
-  try { adImgs = JSON.parse(localStorage.getItem(IMG_KEY) || '[]') || []; } catch (e) { adImgs = []; }
-  try { adKeys = JSON.parse(localStorage.getItem(AKEY_KEY) || '[]') || []; } catch (e) { adKeys = []; }
+  try { adImgs = jparse(localStorage.getItem(IMG_KEY) || '[]') || []; } catch (e) { adImgs = []; }
+  try { adKeys = jparse(localStorage.getItem(AKEY_KEY) || '[]') || []; } catch (e) { adKeys = []; }
   var adImgSet = new Set(adImgs), AD_IMG_RE = null, AD_KEY_RE = null;
   function rebuildLearnRe() {
     AD_IMG_RE = adImgs.length ? new RegExp('"(?:image_signature|imageSignature)"\\s*:\\s*"(?:' + adImgs.join('|') + ')"') : null;
@@ -230,7 +231,7 @@
     }
     for (var i = recentFeed.length - 1; i >= 0; i--) {
       if (recentFeed[i].indexOf(sig) === -1) continue;
-      var data; try { data = JSON.parse(recentFeed[i]); } catch (e) { continue; }
+      var data; try { data = jparse(recentFeed[i]); } catch (e) { continue; }
       var ad = null, organic = [];
       (function walk(n, d) {
         if (!n || typeof n !== 'object' || d > 40) return;
@@ -465,7 +466,7 @@
     for (var i = diagTexts.length - 1; i >= 0; i--) {
       var t = diagTexts[i].text;
       if (t.indexOf(id) === -1 && (!b64 || t.indexOf(b64) === -1)) continue;
-      var data; try { data = JSON.parse(t); } catch (e) { lines.push('  en ' + diagTexts[i].src + ' (no es JSON)'); break; }
+      var data; try { data = jparse(t); } catch (e) { lines.push('  en ' + diagTexts[i].src + ' (no es JSON)'); break; }
       var at0 = t.indexOf(id) !== -1 ? t.indexOf(id) : t.indexOf(b64);
       var found = null;
       (function walk(n, d, path, parent) {
@@ -507,7 +508,7 @@
   var SAVE_LOG_KEY = 'clt_save_log';
   function saveLog(msg) {
     try {
-      var l = JSON.parse(localStorage.getItem(SAVE_LOG_KEY) || '[]');
+      var l = jparse(localStorage.getItem(SAVE_LOG_KEY) || '[]');
       var d = new Date();
       l.push(('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2) + ':' + ('0' + d.getSeconds()).slice(-2) + ' ' + msg);
       localStorage.setItem(SAVE_LOG_KEY, JSON.stringify(l.slice(-10)));
@@ -528,7 +529,7 @@
     var m, count = 0;
     while ((m = DIAG_RE.exec(text)) && count++ < 2000) {
       var v = m[2], kind = v === 'true' || v === 'false' || v === 'null' ? v : v[0] === '"' ? 'texto' : v === '{' ? 'objeto' : v === '[' ? 'lista' : 'número';
-      if (EXP_KEY_RE.test(m[1])) continue; // interruptores de experimentos, no anuncios
+      if (EXP_KEY_RE.test(m[1])) { count--; continue; } // interruptores de experimentos, no anuncios
       var key = m[1] + ' = ' + kind;
       diagKeys[key] = (diagKeys[key] || 0) + 1;
     }
@@ -559,7 +560,8 @@
       '# Anuncios quitados de los datos', diagRemovals.join('\n') || '(ninguno)', '',
       'aprendido: ' + adKeys.length + ' campos (' + adKeys.join(', ') + ') | ' + adImgs.length + ' imágenes', '',
       '# Anuncios que se han colado (ocultos en pantalla)', diagAdIds.slice(-3).map(adDossier).join('\n') || '(ninguno)', '',
-      '# Últimos guardados', (function () { try { return JSON.parse(localStorage.getItem(SAVE_LOG_KEY) || '[]').join('\n'); } catch (e) { return ''; } })() || '(ninguno)', '',
+      '# Últimos guardados', (function () { try { return jparse(localStorage.getItem(SAVE_LOG_KEY) || '[]').join('\n'); } catch (e) { return ''; } })() || '(ninguno)', '',
+      '# Respuestas del feed (filtro)', diagTrace.join('\n') || '(ninguna)', '',
       '# Errores de la página', diagErrors.join('\n') || '(ninguno)', '', '# Campos de publicidad vistos'];
     Object.keys(diagKeys).sort().forEach(function (k) { out.push(k + '  (x' + diagKeys[k] + ')'); });
     out.push('', '# Llamadas de red (todas)', diagCalls.join('\n') || '(ninguna)', '', '# Peticiones revisadas', diagUrls.join('\n'), '', '# Estructura en pantalla');
@@ -597,14 +599,34 @@
   window.__cleanterest_diag = function () {
     if (!diag) return '';
     var now = diagReport(), last = null;
-    try { last = JSON.parse(localStorage.getItem(DIAG_LAST_KEY) || 'null'); } catch (e) { }
+    try { last = jparse(localStorage.getItem(DIAG_LAST_KEY) || 'null'); } catch (e) { }
     if (!last || !last.r || Date.now() - last.t > 30 * 60 * 1000) return now;
     var mins = Math.round((Date.now() - last.t) / 60000);
     return '=== Guardado al salir de la app (hace ' + mins + ' min) ===\n' + last.r + '\n\n=== Página actual ===\n' + now;
   };
 
+  var diagTrace = [];
+  var FEED_URL_RE = /RelatedModules|Homefeed|graphql|Search|BoardFeed|BoardContent|Pin\w*Feed|Closeup|MoreIdeas/i;
+  function trace(url, msg) {
+    if (!diag || !FEED_URL_RE.test(String(url))) return;
+    var name = /\/resource\/([A-Za-z]+)\//.exec(String(url)) || /(graphql)/.exec(String(url)) || ['', String(url).slice(0, 30)];
+    diagTrace.push(name[1] + ': ' + msg);
+    if (diagTrace.length > 25) diagTrace.shift();
+  }
+  function errText(e) {
+    var st = String(e && e.stack || '').split('\n').slice(0, 3).join(' | ').replace(/\s+/g, ' ');
+    return String(e && e.message || e).slice(0, 120) + (st ? ' [' + st.slice(0, 200) + ']' : '');
+  }
   function filterJsonText(text, url) {
     if (typeof text !== 'string' || text.length < 2) return text;
+    try { return filterJsonTextInner(text, url); }
+    catch (e) {
+      if (diag) { diagErrors.push('error filtro: ' + errText(e)); trace(url, 'ERROR ' + String(e && e.message || e).slice(0, 80)); }
+      return text;
+    }
+  }
+  function filterJsonTextInner(text, url) {
+    var orig = text;
     // Pestañas de tablero del inicio: Pinterest web solo las rellena si el
     // tablero trae should_show_more_ideas; si no, las deja en negro.
     if (text.indexOf('ShowMoreIdeas":false') !== -1 || text.indexOf('show_more_ideas":false') !== -1) {
@@ -612,7 +634,7 @@
     }
     if (/\/resource\/BoardResource\/get\//.test(url || '') && /is_mobile_fork/.test(url) && text.indexOf('"should_show_more_ideas"') === -1) {
       try {
-        var bj = JSON.parse(text), bd = bj && bj.resource_response && bj.resource_response.data;
+        var bj = jparse(text), bd = bj && bj.resource_response && bj.resource_response.data;
         if (bd && bd.type === 'board') { bd.should_show_more_ideas = true; text = JSON.stringify(bj); }
       } catch (e) { }
     }
@@ -621,19 +643,19 @@
       recentFeed.push(text); if (recentFeed.length > 12) recentFeed.shift();
     }
     if (diag) { diagRecord(url || '', text); diagTexts.push({ src: String(url || '').replace(/\?.*/, '').slice(0, 80), text: text }); if (diagTexts.length > 60) diagTexts.shift(); }
-    var c = text.charAt(0);
-    if (c !== '{' && c !== '[') return text;
-    if (!keywords.length && !(hideAds && (AD_HINT.test(text) || (OBF_RE && OBF_RE.test(text)) || (AD_ID_RE && AD_ID_RE.test(text)) ||
-      (AD_KEY_RE && AD_KEY_RE.test(text)) || (AD_IMG_RE && AD_IMG_RE.test(text))))) return text;
+    var c = text.charAt(text.search(/\S/));
+    if (c !== '{' && c !== '[') { trace(url, Math.round(text.length / 1024) + ' KB, no empieza por { (' + JSON.stringify(text.slice(0, 12)) + ')'); return text; }
+    if (!keywords.length && !hasAdHint(text)) { trace(url, Math.round(text.length / 1024) + ' KB, sin anuncios'); return text; }
     var data;
-    try { data = JSON.parse(text); } catch (e) { return text; }
+    try { data = jparse(text); } catch (e) { trace(url, 'no es JSON'); return text; }
     var n = clean(data, 0);
+    trace(url, Math.round(text.length / 1024) + ' KB, con pista de anuncio, quitados ' + n);
     if (!n) return text;
     // Freno de seguridad: si una respuesta perdería muchos de sus pines, la
     // detección se equivoca (y el feed dejaría de cargar): se deja intacta.
     if (!keywords.length && n > 3) {
-      var total = countPins(JSON.parse(text), 0);
-      if (n > total * 0.4) { if (diag) diagErrors.push('freno de datos: ' + n + ' de ' + total + ' en ' + String(url).replace(/\?.*/, '').slice(0, 60)); return text; }
+      var total = countPins(jparse(text), 0);
+      if (n > total * 0.4) { trace(url, 'freno: ' + n + ' de ' + total); if (diag) diagErrors.push('freno de datos: ' + n + ' de ' + total + ' en ' + String(url).replace(/\?.*/, '').slice(0, 60)); return text; }
     }
     bump(n);
     if (diag && diagRemovals.length < 30) diagRemovals.push(n + ' quitados en ' + String(url).replace(/\?.*/, '').slice(0, 70));
@@ -642,6 +664,36 @@
 
   // Peticiones de estadísticas y experimentos: no traen pines, no se tocan.
   var TRACKING_RE = /\/resource\/(ApiC|ApiS|ActiveUser|ActivateExperiment|UserRegisterTrackAction|UserExperience\w*|ShareSuggestions|Conversations)Resource\//;
+  function hasAdHint(text) {
+    return hideAds && (AD_HINT.test(text) || (OBF_RE && OBF_RE.test(text)) || (AD_ID_RE && AD_ID_RE.test(text)) ||
+      (AD_KEY_RE && AD_KEY_RE.test(text)) || (AD_IMG_RE && AD_IMG_RE.test(text)));
+  }
+
+  /*
+   * Segunda vía: Pinterest convierte el texto de cada respuesta con JSON.parse.
+   * Si un anuncio se ha escapado del filtro de la red (sea cual sea el motivo),
+   * se quita aquí, justo antes de que Pinterest lo use. Nunca lanza errores.
+   */
+  JSON.parse = function (text) {
+    var r = jparse.apply(JSON, arguments);
+    try {
+      if ((hideAds || keywords.length) && typeof text === 'string' && text.length > 1500 && r && typeof r === 'object' &&
+        text.indexOf('"resource_response"') !== -1 && (keywords.length || hasAdHint(text))) {
+        var copy = jparse(text), n = clean(copy, 0);
+        if (!n) return r;
+        if (!keywords.length && n > 3) {
+          var total = countPins(r, 0);
+          if (n > total * 0.4) { if (diag) diagErrors.push('freno (2ª vía): ' + n + ' de ' + total); return r; }
+        }
+        bump(n);
+        if (diag && diagRemovals.length < 30) diagRemovals.push(n + ' quitados (2ª vía, al leer los datos)');
+        return copy;
+      }
+    } catch (e) { if (diag) diagErrors.push('error 2ª vía: ' + errText(e)); }
+    return r;
+  };
+  try { JSON.parse.toString = function () { return 'function parse() { [native code] }'; }; } catch (e) { }
+
   function isPinterestApi(url) {
     url = String(url || '');
     if (TRACKING_RE.test(url)) return false;
@@ -723,7 +775,11 @@
           var v = d.get.call(this);
           if (this.readyState !== 4 || !isPinterestApi(this.__cltUrl)) return v;
           if (prop === 'response' && this.responseType === 'json') {
-            if (v && typeof v === 'object' && !this.__cltJson) { this.__cltJson = true; bump(clean(v, 0)); }
+            if (v && typeof v === 'object' && !this.__cltJson) {
+              this.__cltJson = true;
+              try { var nj = clean(v, 0); bump(nj); trace(this.__cltUrl, 'json directo, quitados ' + nj); }
+              catch (e) { if (diag) diagErrors.push('error json: ' + errText(e)); }
+            }
             return v;
           }
           if (typeof v !== 'string') return v;
@@ -1202,7 +1258,7 @@
       .then(function (r) {
         if (r.ok) return r.json();
         return r.text().then(function (t) {
-          var msg = ''; try { var j = JSON.parse(t); msg = (j.resource_response && j.resource_response.error && (j.resource_response.error.message || j.resource_response.error.code)) || j.message || ''; } catch (e) { }
+          var msg = ''; try { var j = jparse(t); msg = (j.resource_response && j.resource_response.error && (j.resource_response.error.message || j.resource_response.error.code)) || j.message || ''; } catch (e) { }
           throw new Error('HTTP ' + r.status + (msg ? ' ' + String(msg).slice(0, 80) : ''));
         });
       });
@@ -1211,7 +1267,7 @@
   /* Tableros del usuario: se cargan en segundo plano para abrir la lista al instante. */
   var BOARDS_KEY = 'clt_boards';
   var boardCache = null;
-  try { boardCache = JSON.parse(localStorage.getItem(BOARDS_KEY) || 'null'); } catch (e) { boardCache = null; }
+  try { boardCache = jparse(localStorage.getItem(BOARDS_KEY) || 'null'); } catch (e) { boardCache = null; }
   var boardsLoading = null;
   var boardsError = '';
   window.__cltBoardsInfo = function () {
