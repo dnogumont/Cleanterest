@@ -207,7 +207,8 @@
   }
 
   function isAdObject(o) {
-    if (adIdSet.size && ((typeof o.id === 'string' && adIdSet.has(o.id)) || (typeof o.entityId === 'string' && adIdSet.has(o.entityId))) &&
+    if (adIdSet.size && ((typeof o.id === 'string' && adIdSet.has(o.id)) || (typeof o.entityId === 'string' && adIdSet.has(o.entityId)) ||
+      (typeof o.pinId === 'string' && adIdSet.has(o.pinId)) || (typeof o.pin_id === 'string' && adIdSet.has(o.pin_id))) &&
       (o.images || o.image_signature || o.imageSignature || o.grid_title !== undefined || o.gridTitle !== undefined || o.type === 'pin' || o.__typename === 'Pin')) return true;
     if (o.is_promoted === true || o.isPromoted === true) return true;
     if (o.promoter && typeof o.promoter === 'object') return true;
@@ -304,10 +305,65 @@
   var diag = CONFIG.diag === true;
   var diagKeys = {};
   var diagUrls = [];
-  var DIAG_RE = /"([A-Za-z_]*(?:promot|sponsor|advertis|shopping|campaign|[Aa]d_|_ad"|[a-z]Ad[A-Z"]|isAd)[A-Za-z_]*)"\s*:\s*("[^"]{0,1}|true|false|null|-?\d|\{|\[)/g;
+  var DIAG_RE = /"([A-Za-z_]*(?:[Pp]romot|[Ss]ponsor|[Aa]dvertis|shopping|campaign|[Aa]d_|_ad"|[a-z]Ad[A-Z"]|isAd|[Dd]isclos)[A-Za-z_]*)"\s*:\s*("[^"]{0,1}|true|false|null|-?\d|\{|\[)/g;
   var diagCalls = [];
   var EXP_KEY_RE = /(^|_)(exp|aid|web|mweb|dweb|ace|hf|auth|spx|smb|pbm|ngapi|sterling|pinnacle|shopify|boost|catalog|media_library|perf_plus)_|_(exp|experiment|gate|fix|logging|staging|production|aa|mvp|alpha)$/;
   var hookCount = { fetch: 0, xhr: 0 };
+  var diagTexts = [], diagAdIds = [];
+  // Ficha de un anuncio que se ha colado: dónde venía y con qué campos, para
+  // poder quitarlo de los datos la próxima vez (solo nombres y valores cortos).
+  function summarize(o) {
+    var out = [];
+    for (var k in o) {
+      var v = o[k], d;
+      if (v === null || typeof v === 'boolean' || typeof v === 'number') d = String(v);
+      else if (typeof v === 'string') d = /type|label|promot|sponsor|ad|reason|source|story|disclos|kind|format|category|display/i.test(k) && v.length < 50 ? JSON.stringify(v) : 'texto(' + v.length + ')';
+      else if (Array.isArray(v)) d = 'lista(' + v.length + ')';
+      else d = '{' + Object.keys(v).slice(0, 8).join(',') + (Object.keys(v).length > 8 ? ',…' : '') + '}';
+      out.push(k + '=' + d);
+      if (out.length > 70) { out.push('…'); break; }
+    }
+    return out.join('  ');
+  }
+  function adDossier(id) {
+    var lines = ['pin ' + id + ':'];
+    var b64 = ''; try { b64 = btoa('Pin:' + id); } catch (e) { }
+    for (var i = diagTexts.length - 1; i >= 0; i--) {
+      var t = diagTexts[i].text;
+      if (t.indexOf(id) === -1 && (!b64 || t.indexOf(b64) === -1)) continue;
+      var data; try { data = JSON.parse(t); } catch (e) { lines.push('  en ' + diagTexts[i].src + ' (no es JSON)'); break; }
+      var found = null;
+      (function walk(n, d, path, parent) {
+        if (found || !n || typeof n !== 'object' || d > 30) return;
+        if (!Array.isArray(n)) {
+          for (var k in n) {
+            var v = n[k];
+            if ((typeof v === 'string' || typeof v === 'number') && (String(v) === id || String(v) === b64) && /id$/i.test(k)) { found = { o: n, p: parent, path: path }; return; }
+          }
+        }
+        for (var key in n) if (n[key] && typeof n[key] === 'object') walk(n[key], d + 1, path + '.' + key, n);
+      })(data, 0, '', null);
+      lines.push('  en ' + diagTexts[i].src + (found ? ' ruta ' + found.path.slice(-160) : ' (solo mencionado)'));
+      if (found) {
+        lines.push('  campos: ' + summarize(found.o));
+        if (found.p) lines.push('  contenedor: ' + summarize(found.p));
+      }
+      return lines.join('\n');
+    }
+    // ¿Venía en un script de la página que no es JSON?
+    var sc = document.scripts;
+    for (var j = 0; j < sc.length; j++) {
+      var st = sc[j].textContent || '';
+      var at = st.indexOf(id);
+      if (at === -1) continue;
+      lines.push('  en <script ' + (sc[j].id ? 'id=' + sc[j].id + ' ' : '') + 'type=' + (sc[j].type || 'js') + '> de ' + st.length + ' car., empieza: ' + JSON.stringify(st.slice(0, 80)));
+      var around = st.slice(Math.max(0, at - 1500), at + 1500).match(/"[A-Za-z_]+"\s*:\s*(true|false|null|-?\d+|"[^"]{0,30}")?/g) || [];
+      lines.push('  claves cerca: ' + around.slice(0, 80).join(' ').slice(0, 1500));
+      return lines.join('\n');
+    }
+    lines.push('  no aparece en los datos revisados');
+    return lines.join('\n');
+  }
   // Registro de los últimos guardados (cómo se abrió la lista y si funcionó).
   var SAVE_LOG_KEY = 'clt_save_log';
   function saveLog(msg) {
@@ -361,6 +417,7 @@
       'quitados de datos: ' + removed + ' | ocultos en página: ' + domHidden,
       'tableros: ' + (window.__cltBoardsInfo ? window.__cltBoardsInfo() : '?'),
       'peticiones vistas: fetch ' + hookCount.fetch + ' | xhr ' + hookCount.xhr, '',
+      '# Anuncios que se han colado (ocultos en pantalla)', diagAdIds.slice(-3).map(adDossier).join('\n') || '(ninguno)', '',
       '# Últimos guardados', (function () { try { return JSON.parse(localStorage.getItem(SAVE_LOG_KEY) || '[]').join('\n'); } catch (e) { return ''; } })() || '(ninguno)', '',
       '# Errores de la página', diagErrors.join('\n') || '(ninguno)', '', '# Campos de publicidad vistos'];
     Object.keys(diagKeys).sort().forEach(function (k) { out.push(k + '  (x' + diagKeys[k] + ')'); });
@@ -400,7 +457,7 @@
         if (bd && bd.type === 'board') { bd.should_show_more_ideas = true; text = JSON.stringify(bj); }
       } catch (e) { }
     }
-    if (diag) diagRecord(url || '', text);
+    if (diag) { diagRecord(url || '', text); diagTexts.push({ src: String(url || '').replace(/\?.*/, '').slice(0, 80), text: text }); if (diagTexts.length > 40) diagTexts.shift(); }
     var c = text.charAt(0);
     if (c !== '{' && c !== '[') return text;
     if (!keywords.length && !(hideAds && (AD_HINT.test(text) || (AD_ID_RE && AD_ID_RE.test(text))))) return text;
@@ -530,7 +587,7 @@
   var AD_PREFIX = /^(promocionado|promocionada|promoted|patrocinado|patrocinada|sponsored) (por|by) \S/;
 
   function isAdLabel(t) {
-    t = t.toLowerCase().replace(/[·•:|]/g, ' ').replace(/\s+/g, ' ').trim();
+    t = t.toLowerCase().replace(/[\u200b-\u200f\u2060\ufeff\u00ad]/g, '').replace(/[·•:|]/g, ' ').replace(/\s+/g, ' ').trim();
     if (!t || t.length > 60) return false;
     return AD_LABELS.indexOf(t) !== -1 || AD_PREFIX.test(t);
   }
@@ -567,7 +624,7 @@
     }
     card.__cltHidden = true;
     card.style.setProperty('display', 'none', 'important');
-    if (learn) learnAdId(cardPinId(card));
+    if (learn) { var lid = cardPinId(card); learnAdId(lid); if (diag && lid && diagAdIds.indexOf(lid) === -1) diagAdIds.push(lid); }
     list.push(card);
     hiddenBy.set(c, list);
     return 1;
