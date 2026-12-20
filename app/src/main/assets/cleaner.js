@@ -704,11 +704,20 @@
     scheduleTheme();
   }
 
+  function adText(tn) {
+    if (!hideAds || !tn || !tn.nodeValue || tn.nodeValue.length > 60 || !isAdLabel(tn.nodeValue)) return;
+    var el = tn.parentElement;
+    if (el && hideCard(el, true)) { domHidden++; scheduleReport(); }
+  }
   var observer = new MutationObserver(function (muts) {
     for (var i = 0; i < muts.length; i++) {
+      // Texto que cambia o se añade después (p. ej. la etiqueta "Patrocinado"
+      // que llega cuando la tarjeta ya estaba puesta).
+      if (muts[i].type === 'characterData') { adText(muts[i].target); continue; }
       var added = muts[i].addedNodes;
       for (var j = 0; j < added.length; j++) {
         var nd = added[j];
+        if (nd.nodeType === 3) { adText(nd); continue; }
         if (nd.nodeType !== 1) continue;
         // Los JSON incrustados se limpian al momento, antes de que la web los lea.
         if (nd.tagName === 'SCRIPT') { cleanDataScript(nd); continue; }
@@ -727,7 +736,28 @@
       (window.requestAnimationFrame || setTimeout)(flush);
     }
   });
-  observer.observe(document.documentElement || document, { childList: true, subtree: true });
+  observer.observe(document.documentElement || document, { childList: true, subtree: true, characterData: true });
+
+  // Repaso al parar de desplazarse: las tarjetas en pantalla cuyo texto ha
+  // cambiado desde la última vez se vuelven a mirar (red de seguridad).
+  var scrollTimer = 0;
+  window.addEventListener('scroll', function () {
+    if (!hideAds) return;
+    clearTimeout(scrollTimer);
+    scrollTimer = setTimeout(function () {
+      var list = document.querySelectorAll(CARD_SEL), H = window.innerHeight;
+      for (var i = 0; i < list.length; i++) {
+        var c = list[i];
+        if (c.__cltHidden) continue;
+        var r = c.getBoundingClientRect();
+        if (r.bottom < -H || r.top > 2 * H) continue;
+        var len = c.textContent.length;
+        if (c.__cltLen === len) continue;
+        c.__cltLen = len;
+        scanCard(c);
+      }
+    }, 250);
+  }, { passive: true });
 
   /* ---------- 2c. Pines más grandes y juntos, como en la app ---------- */
 
