@@ -322,14 +322,31 @@
     return false;
   }
 
+  // Marcas que solo llevan los anuncios (seguras): no pasan por el freno.
+  function isStrongAd(o) {
+    if (o.is_promoted === true || o.isPromoted === true) return true;
+    if (o.promoter && typeof o.promoter === 'object') return true;
+    if (truthy(o.pin_promotion_id) || truthy(o.pinPromotionId)) return true;
+    if (typeof o.ad_destination_url === 'string' && o.ad_destination_url) return true;
+    if (typeof o.adDestinationUrl === 'string' && o.adDestinationUrl) return true;
+    return false;
+  }
+  var weakHits = 0; // anuncios quitados solo por señales aprendidas (sí pasan por el freno)
   function isAdObject(o) {
+    if (isStrongAd(o)) return true;
+    if (isWeakAd(o)) { weakHits++; return true; }
+    return isOtherAd(o);
+  }
+  function isWeakAd(o) {
     if (obfTrue.length && isObfAd(o)) return true;
     for (var ak = 0; ak < adKeys.length; ak++) if (truthy(o[adKeys[ak]])) return true;
     if (adImgSet.size && imgSig(o) && adImgSet.has(imgSig(o))) return true;
     if (adIdSet.size && ((typeof o.id === 'string' && adIdSet.has(o.id)) || (typeof o.entityId === 'string' && adIdSet.has(o.entityId)) ||
       (typeof o.pinId === 'string' && adIdSet.has(o.pinId)) || (typeof o.pin_id === 'string' && adIdSet.has(o.pin_id))) &&
       (o.images || o.image_signature || o.imageSignature || o.grid_title !== undefined || o.gridTitle !== undefined || o.type === 'pin' || o.__typename === 'Pin')) return true;
-    if (o.is_promoted === true || o.isPromoted === true) return true;
+    return false;
+  }
+  function isOtherAd(o) {
     if (o.promoter && typeof o.promoter === 'object') return true;
     if (o.is_ad === true || o.isAd === true) return true;
     if (o.is_sponsored === true || o.isSponsored === true) return true;
@@ -428,7 +445,7 @@
   // anuncios y se devuelven tal cual, sin coste extra.
   var AD_HINT = new RegExp(
     '"(?:is_promoted|isPromoted|is_ad|isAd|is_sponsored|isSponsored|is_promoted_ad|isPromotedAd|is_shopping_ad|isShoppingAd)"\\s*:\\s*true' +
-    '|"(?:promoter|promoted_by)"\\s*:\\s*\\{|"ad_destination_url"\\s*:\\s*"[^"]' +
+    '|"(?:promoter|promoted_by)"\\s*:\\s*\\{|"(?:ad_destination_url|adDestinationUrl)"\\s*:\\s*"[^"]|"(?:pin_promotion_id|pinPromotionId)"\\s*:\\s*"?[1-9]' +
     '|"(?:type|__typename)"\\s*:\\s*"[^"]*(?:romoted|ponsored)');
 
   /* ---------- Modo diagnóstico (solo si se activa en Ajustes) ---------- */
@@ -648,14 +665,16 @@
     if (!keywords.length && !hasAdHint(text)) { trace(url, Math.round(text.length / 1024) + ' KB, sin anuncios'); return text; }
     var data;
     try { data = jparse(text); } catch (e) { trace(url, 'no es JSON'); return text; }
-    var n = clean(data, 0);
-    trace(url, Math.round(text.length / 1024) + ' KB, con pista de anuncio, quitados ' + n);
+    weakHits = 0;
+    var n = clean(data, 0), weak = weakHits;
+    trace(url, Math.round(text.length / 1024) + ' KB, con pista de anuncio, quitados ' + n + (weak ? ' (' + weak + ' por señales aprendidas)' : ''));
     if (!n) return text;
-    // Freno de seguridad: si una respuesta perdería muchos de sus pines, la
-    // detección se equivoca (y el feed dejaría de cargar): se deja intacta.
-    if (!keywords.length && n > 3) {
+    // Freno de seguridad: solo para lo quitado por señales aprendidas (las
+    // marcas seguras de anuncio no se frenan: Pinterest mete hasta la mitad
+    // de anuncios en una página). Si se equivocara, la respuesta queda intacta.
+    if (!keywords.length && weak > 3) {
       var total = countPins(jparse(text), 0);
-      if (n > total * 0.4) { trace(url, 'freno: ' + n + ' de ' + total); if (diag) diagErrors.push('freno de datos: ' + n + ' de ' + total + ' en ' + String(url).replace(/\?.*/, '').slice(0, 60)); return text; }
+      if (weak > total * 0.4) { trace(url, 'freno: ' + weak + ' de ' + total); if (diag) diagErrors.push('freno de datos: ' + weak + ' de ' + total + ' en ' + String(url).replace(/\?.*/, '').slice(0, 60)); return text; }
     }
     bump(n);
     if (diag && diagRemovals.length < 30) diagRemovals.push(n + ' quitados en ' + String(url).replace(/\?.*/, '').slice(0, 70));
@@ -679,11 +698,12 @@
     try {
       if ((hideAds || keywords.length) && typeof text === 'string' && text.length > 1500 && r && typeof r === 'object' &&
         text.indexOf('"resource_response"') !== -1 && (keywords.length || hasAdHint(text))) {
-        var copy = jparse(text), n = clean(copy, 0);
+        weakHits = 0;
+        var copy = jparse(text), n = clean(copy, 0), weak = weakHits;
         if (!n) return r;
-        if (!keywords.length && n > 3) {
+        if (!keywords.length && weak > 3) {
           var total = countPins(r, 0);
-          if (n > total * 0.4) { if (diag) diagErrors.push('freno (2ª vía): ' + n + ' de ' + total); return r; }
+          if (weak > total * 0.4) { if (diag) diagErrors.push('freno (2ª vía): ' + weak + ' de ' + total); return r; }
         }
         bump(n);
         if (diag && diagRemovals.length < 30) diagRemovals.push(n + ' quitados (2ª vía, al leer los datos)');
