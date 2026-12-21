@@ -1352,11 +1352,36 @@
   setTimeout(function () { if (csrf()) refreshBoards().catch(function () { }); }, 1500);
 
   function cardPin(card) {
-    var id = cardPinId(card);
+    var id = cardPinId(card) || reactPinId(card);
     if (id) return id;
     var a = pinLink(card);
     var m = a && /\/pin\/(?:[^\/?#]*--)?([A-Za-z0-9_-]+)\/?/.exec(a.getAttribute('href') || '');
     return m ? m[1] : '';
+  }
+  // Si la tarjeta no lleva el id en la página, se busca en los datos con los
+  // que React la ha pintado (el pin entero está ahí).
+  function reactPinId(card) {
+    try {
+      var els = [card].concat(Array.prototype.slice.call(card.querySelectorAll('div,a'), 0, 12));
+      for (var i = 0; i < els.length; i++) {
+        var fk = Object.keys(els[i]).filter(function (k) { return k.indexOf('__reactFiber$') === 0 || k.indexOf('__reactInternalInstance$') === 0; })[0];
+        var f = fk && els[i][fk];
+        for (var up = 0; f && up < 25; up++, f = f.return) {
+          var pr = f.memoizedProps;
+          if (!pr || typeof pr !== 'object') continue;
+          var cand = [pr.pin, pr.data, pr.item, pr.pinData, pr.node];
+          for (var c = 0; c < cand.length; c++) {
+            var o = cand[c];
+            if (o && typeof o === 'object' && (o.type === 'pin' || o.__typename === 'Pin' || o.images || o.image_signature)) {
+              var v = o.entityId || o.id;
+              if (typeof v === 'string' && /^\d{5,25}$/.test(v)) return v;
+            }
+          }
+          if (typeof pr.pinId === 'string' && /^\d{5,25}$/.test(pr.pinId)) return pr.pinId;
+        }
+      }
+    } catch (e) { }
+    return '';
   }
 
   // Plan B al guardar: el flujo de Pinterest (su propio botón si lo hay).
@@ -1430,7 +1455,12 @@
       nm.textContent = b.name;
       r.appendChild(th); r.appendChild(nm);
       if (b.secret) { var lk = document.createElement('span'); lk.className = 'clt-pk-lock'; lk.innerHTML = ICON_LOCK; r.appendChild(lk); }
-      r.addEventListener('click', function () { closePicker(); saveToBoard(pinId, b, card, btn); });
+      r.addEventListener('click', function () {
+        closePicker();
+        var id = pinId || (card && cardPin(card));
+        if (id) saveToBoard(id, b, card, btn);
+        else { saveLog('sin id de pin → guardado de Pinterest'); nativeSave(card, btn); }
+      });
       return r;
     }
     function title(t) { var h = document.createElement('div'); h.className = 'clt-pk-title'; h.textContent = t; return h; }
@@ -1543,8 +1573,11 @@
 
     var items = [
       { icon: ICON_SAVE, label: 'Guardar', run: function () {
-        if (pinId) { saveLog('menú → lista rápida'); openPicker(pinId, card); }
-        else { saveLog('menú → lista de Pinterest (pin sin id: ' + ((pinLink(card) || {}).getAttribute ? pinLink(card).getAttribute('href') : 'sin enlace') + ')'); savePin(card); }
+        // La lista se abre siempre al momento, aunque aún no se sepa el id.
+        var t0 = Date.now();
+        openPicker(pinId || cardPin(card), card);
+        saveLog('menú → lista rápida en ' + (Date.now() - t0) + ' ms' + (pinId ? '' : ' (pin sin id: ' + ((pinLink(card) || {}).getAttribute ? pinLink(card).getAttribute('href') : 'sin enlace') + ')') +
+          (boardCache ? '' : ' (tableros sin cargar)'));
       } },
       { icon: ICON_SHARE, label: 'Compartir', run: function () { try { window.CleanerBridge.share(url || ''); } catch (e) { } } },
       { icon: ICON_DOWNLOAD, label: 'Descargar', run: function () { try { window.CleanerBridge.download(image || ''); } catch (e) { } } },
