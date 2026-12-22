@@ -73,6 +73,19 @@
   }
 
   var jparse = JSON.parse; // el original: el propio script no pasa por el filtro
+
+  // Ventanas de "Abre la app de Pinterest": la web no las muestra cuando cree
+  // que ya está dentro de la app de Pinterest para Android (que es la misma
+  // web en una ventana propia y se reconoce por esta procedencia).
+  try {
+    var rd = Object.getOwnPropertyDescriptor(Document.prototype, 'referrer');
+    if (rd && rd.get) {
+      Object.defineProperty(Document.prototype, 'referrer', {
+        configurable: true, enumerable: rd.enumerable,
+        get: function () { var v = rd.get.call(this); return v || 'android-app://com.pinterest.twa/'; }
+      });
+    }
+  } catch (e) { }
   var hideAds = CONFIG.hideAds !== false;
   var keywords = (CONFIG.keywords || [])
     .map(function (k) { return String(k).toLowerCase().trim(); })
@@ -959,6 +972,39 @@
       if (t && t.length < 160 && /^(pin )?(guardado|guardada|saved)|guardado en|saved to/.test(t)) el.style.setProperty('display', 'none', 'important');
     }
   }
+  // Por si alguna se cuela: se cierra con su propio botón (o se oculta).
+  var UPSELL_SEL = '[data-test-id="appUpsell-iframe"],[data-test-id="floating-app-upsell"],[data-test-id="UnauthAppUpsellButton"],' +
+    '[data-test-id="post-download-upsell-popover"],[data-test-id="bottom-right-upsell"],[data-test-id="referred-app-upsell-dismiss-button"]';
+  var UPSELL_TXT = /(abr(e|ir)|usa(r)?|descarga(r)?|consigue|prueba|ver) (en )?(la )?app|open (in )?(the )?app|get the app|use the app|try the app|continuar en (el )?navegador|continue (in|on) (the )?(browser|web)|app de pinterest|pinterest app/i;
+  var DISMISS_TXT = /^(continuar( en (el )?(navegador|web))?|ahora no|no,? gracias|quiz(á|a)s m(á|a)s tarde|seguir en (el )?navegador|not now|no thanks|continue( (in|on) (the )?(browser|web))?|maybe later)$/i;
+  function closeUpsells() {
+    var cands = Array.prototype.slice.call(document.querySelectorAll(UPSELL_SEL));
+    var dl = document.querySelectorAll('[role="dialog"],[aria-modal="true"]');
+    for (var i = 0; i < dl.length; i++) {
+      if (dl[i].closest('#clt-picker,#clt-menu')) continue;
+      var t = (dl[i].textContent || '').replace(/\s+/g, ' ');
+      if (t.length < 400 && UPSELL_TXT.test(t)) { dl[i].__cltByText = true; cands.push(dl[i]); }
+    }
+    cands.forEach(function (el) {
+      if (el.__cltUpsell) return;
+      el.__cltUpsell = true;
+      var box = el.closest('[role="dialog"],[aria-modal="true"]') || el;
+      var btns = box.querySelectorAll('button,[role="button"],a');
+      for (var j = 0; j < btns.length; j++) {
+        var bt = (btns[j].textContent || '').replace(/\s+/g, ' ').trim(), al = btns[j].getAttribute('aria-label') || '';
+        if (DISMISS_TXT.test(bt) || /referred-app-upsell-dismiss|appUpsell-continue/.test(btns[j].getAttribute('data-test-id') || '') ||
+          (!bt && /cerrar|close|descartar|dismiss/i.test(al))) {
+          try { btns[j].click(); } catch (e) { }
+          if (diag) diagErrors.push('aviso de la app cerrado');
+          return;
+        }
+      }
+      // Por su texto solo se cierra con su botón (nunca se oculta: podría ser otra cosa).
+      if (el.__cltByText) return;
+      box.style.setProperty('display', 'none', 'important');
+      if (diag) diagErrors.push('aviso de la app ocultado');
+    });
+  }
   var pending = [];
   var scheduled = false;
   var syncScanned = new Set();
@@ -972,6 +1018,7 @@
     syncScanned = new Set();
     hideSearchCarousel();
     hideSaveToasts();
+    closeUpsells();
     labelSaved();
     tryAutoSave();
     checkReady();
