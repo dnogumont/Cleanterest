@@ -335,13 +335,68 @@
     return false;
   }
 
-  // Marcas que solo llevan los anuncios (seguras): no pasan por el freno.
-  function isStrongAd(o) {
+  /*
+   * Pinterest mete los datos de publicidad de cada pin en un campo cifrado
+   * (el "paquete" de campos de anuncio, con nombre disfrazado). Se descifra
+   * igual que lo hace su propia web para saber si el pin es un anuncio.
+   */
+  var packKeys = {};       // nombres de campo que han resultado ser el paquete
+  var packCache = new Map();
+  function packFnv(e) { var t = 0x811c9dc5; for (var n = 0; n < e.length; n++) t = Math.imul(t + e.charCodeAt(n) + 1, 0x1000193); return t; }
+  function packUnmask(bytes, seed, nonce) {
+    var o = packFnv(seed) + Math.imul(nonce + 1, 0x9e3779b1), out = new Uint8Array(bytes.length);
+    for (var t = 0; t < bytes.length; t++) {
+      o = Math.imul(o, 1664525) + 0x3c6ef35f;
+      var k = Math.floor(((o % 0x100000000 + 0x100000000) % 0x100000000) / 0x1000000);
+      out[t] = ((bytes[t] - k) % 256 + 256) % 256;
+    }
+    return out;
+  }
+  var utf8 = typeof TextDecoder !== 'undefined' ? new TextDecoder('utf-8', { fatal: true }) : null;
+  function decodePack(text, seed) {
+    var bin = atob(String(text).replace(/[^-\w]/g, '').replace(/-/g, '+').replace(/_/g, '/'));
+    var n = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) n[i] = bin.charCodeAt(i);
+    if (n.length < 6) return null;
+    var nonce = n[0] + n[1] * 256 + n[2] * 65536;
+    var head = packUnmask(n.subarray(3, 6), seed, nonce), len = head[0] + head[1] * 256 + head[2] * 65536;
+    if (6 + len > n.length) return null;
+    var body = packUnmask(n.subarray(3, 6 + len), seed, nonce).subarray(3);
+    var str = utf8 ? utf8.decode(body) : decodeURIComponent(escape(String.fromCharCode.apply(null, body)));
+    var v = jparse(str);
+    return v && typeof v === 'object' && !Array.isArray(v) ? v : null;
+  }
+  // Devuelve los campos de anuncio descifrados del pin (o null).
+  function pinPack(o) {
+    if (o.type !== 'pin' && o.__typename !== 'Pin') return null;
+    var shas = Object.keys(obfShas);
+    if (!shas.length) return null;
+    for (var k in o) {
+      var v = o[k];
+      if (typeof v !== 'string' || v.length < 8 || !(packKeys[k] || OBF_KEY_RE.test(k))) continue;
+      if (packCache.has(v)) { var c = packCache.get(v); if (c) return c; continue; }
+      var res = null;
+      for (var i = 0; i < shas.length && !res; i++) { try { res = decodePack(v, shas[i] + ':adFieldsPack'); } catch (e) { res = null; } }
+      if (packCache.size > 3000) packCache.clear();
+      packCache.set(v, res);
+      if (res) { packKeys[k] = 1; return res; }
+    }
+    return null;
+  }
+  function strongFields(o) {
     if (o.is_promoted === true || o.isPromoted === true) return true;
     if (o.promoter && typeof o.promoter === 'object') return true;
     if (truthy(o.pin_promotion_id) || truthy(o.pinPromotionId)) return true;
     if (typeof o.ad_destination_url === 'string' && o.ad_destination_url) return true;
     if (typeof o.adDestinationUrl === 'string' && o.adDestinationUrl) return true;
+    return false;
+  }
+  var packAds = 0; // anuncios encontrados dentro del paquete cifrado
+  // Marcas que solo llevan los anuncios (seguras): no pasan por el freno.
+  function isStrongAd(o) {
+    if (strongFields(o)) return true;
+    var pk = pinPack(o);
+    if (pk && strongFields(pk)) { packAds++; return true; }
     return false;
   }
   var weakHits = 0; // anuncios quitados solo por señales aprendidas (sí pasan por el freno)
@@ -635,6 +690,12 @@
     return '=== Guardado al salir de la app (hace ' + mins + ' min) ===\n' + last.r + '\n\n=== Página actual ===\n' + now;
   };
 
+  // ¿Puede traer pines con el paquete cifrado? (pines + versión de la web conocida)
+  function packHint(text) {
+    if (!Object.keys(obfShas).length || text.indexOf('"type":"pin"') === -1) return false;
+    for (var k in packKeys) if (text.indexOf('"' + k + '":"') !== -1) return true;
+    return /"[a-hj-km-np-z][a-hj-km-np-z2-9]{7}":"[-\w]{40,}/.test(text);
+  }
   var diagTrace = [];
   var FEED_URL_RE = /RelatedModules|Homefeed|graphql|Search|BoardFeed|BoardContent|Pin\w*Feed|Closeup|MoreIdeas/i;
   function trace(url, msg) {
@@ -678,9 +739,9 @@
     if (!keywords.length && !hasAdHint(text)) { trace(url, Math.round(text.length / 1024) + ' KB, sin anuncios'); return text; }
     var data;
     try { data = jparse(text); } catch (e) { trace(url, 'no es JSON'); return text; }
-    weakHits = 0;
+    weakHits = 0; packAds = 0;
     var n = clean(data, 0), weak = weakHits;
-    trace(url, Math.round(text.length / 1024) + ' KB, con pista de anuncio, quitados ' + n + (weak ? ' (' + weak + ' por señales aprendidas)' : ''));
+    trace(url, Math.round(text.length / 1024) + ' KB, con pista de anuncio, quitados ' + n + (packAds ? ' (' + packAds + ' cifrados)' : '') + (weak ? ' (' + weak + ' por señales aprendidas)' : ''));
     if (!n) return text;
     // Freno de seguridad: solo para lo quitado por señales aprendidas (las
     // marcas seguras de anuncio no se frenan: Pinterest mete hasta la mitad
@@ -697,7 +758,7 @@
   // Peticiones de estadísticas y experimentos: no traen pines, no se tocan.
   var TRACKING_RE = /\/resource\/(ApiC|ApiS|ActiveUser|ActivateExperiment|UserRegisterTrackAction|UserExperience\w*|ShareSuggestions|Conversations)Resource\//;
   function hasAdHint(text) {
-    return hideAds && (AD_HINT.test(text) || (OBF_RE && OBF_RE.test(text)) || (AD_ID_RE && AD_ID_RE.test(text)) ||
+    return hideAds && (AD_HINT.test(text) || (packHint(text)) || (OBF_RE && OBF_RE.test(text)) || (AD_ID_RE && AD_ID_RE.test(text)) ||
       (AD_KEY_RE && AD_KEY_RE.test(text)) || (AD_IMG_RE && AD_IMG_RE.test(text)));
   }
 
