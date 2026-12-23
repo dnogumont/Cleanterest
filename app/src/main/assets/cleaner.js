@@ -710,7 +710,7 @@
     var r = jparse.apply(JSON, arguments);
     try {
       if ((hideAds || keywords.length) && typeof text === 'string' && text.length > 1500 && r && typeof r === 'object' &&
-        text.indexOf('"resource_response"') !== -1 && (keywords.length || hasAdHint(text))) {
+        (text.indexOf('"resource_response"') !== -1 || text.indexOf('"image_signature"') !== -1) && (keywords.length || hasAdHint(text))) {
         weakHits = 0;
         var copy = jparse(text), n = clean(copy, 0), weak = weakHits;
         if (!n) return r;
@@ -828,6 +828,18 @@
     if (s.__cltDone) return;
     var type = (s.getAttribute('type') || '').toLowerCase();
     if (type.indexOf('json') === -1) return;
+    var t = s.textContent;
+    // Los datos grandes llegan por trozos mientras carga la página: si aún
+    // está a medias, se vuelve a mirar en cuanto termine (no se da por hecho).
+    if (!/[}\]]\s*$/.test(t) || (t.length > 20000 && !jsonComplete(t))) {
+      if (!s.__cltWait) { s.__cltWait = 1; setTimeout(function retry() { s.__cltWait++; if (s.__cltWait < 200 && !s.__cltDone && !(/[}\]]\s*$/.test(s.textContent) && jsonComplete(s.textContent))) { setTimeout(retry, 15); return; } cleanDataScript2(s); }, 15); }
+      return;
+    }
+    cleanDataScript2(s);
+  }
+  function jsonComplete(t) { try { jparse(t); return true; } catch (e) { return false; } }
+  function cleanDataScript2(s) {
+    if (s.__cltDone) return;
     s.__cltDone = true;
     var t = s.textContent;
     var f = filterJsonText(t, 'html:' + (s.id || 'script'));
